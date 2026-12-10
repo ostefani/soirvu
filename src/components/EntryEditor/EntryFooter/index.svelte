@@ -4,7 +4,7 @@
     import IconLeft from '@/icons/arrow-left.svelte';
     import { ENTRY_EDITOR_TEXT } from '../data.js';
 
-    let { status, saveConflict, history, navigating, goBack, remove } = $props();
+    let { status, saveConflict, history, navigating, goBack, remove, focusMode, onToggleFocus } = $props();
 
     let deleteArmed = $state(false);
     let deleteActions;
@@ -47,6 +47,14 @@
         </div>
     </div>
     <span class="status">{saveConflict ? ENTRY_EDITOR_TEXT.conflictStatus : status}</span>
+    <Button
+        kind="quiet-button"
+        class="focus-toggle"
+        aria-pressed={focusMode}
+        title={ENTRY_EDITOR_TEXT.focusTitle}
+        handler={onToggleFocus}>
+        {focusMode ? ENTRY_EDITOR_TEXT.unfocusLabel : ENTRY_EDITOR_TEXT.focusLabel}
+    </Button>
     <div class="footer-actions" class:armed={deleteArmed} bind:this={deleteActions}>
         <Button
             kind="quiet-button"

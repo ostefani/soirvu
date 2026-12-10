@@ -31,4 +31,11 @@ export const ENTRY_EDITOR_TEXT = {
     loadDeleted: 'This entry was deleted. Its links elsewhere keep their labels.',
     loadMissing: 'This entry is unavailable.',
     loadError: 'Could not open this entry.',
+    focusLabel: 'Focus',
+    unfocusLabel: 'Exit focus',
+    focusTitle: 'Toggle focus view (⌘⇧F)',
+    pinHeaderLabel: 'Show title and toolbar',
+    unpinHeaderLabel: 'Hide title and toolbar',
+    pinFooterLabel: 'Show footer',
+    unpinFooterLabel: 'Hide footer',
 };

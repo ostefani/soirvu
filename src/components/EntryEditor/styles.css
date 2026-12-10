@@ -117,3 +117,129 @@
     background-color: #0000001a;
     border: 1px solid currentColor;
 }
+
+/* Focus mode: the editor fills the window. The title/toolbar and
+   footer leave the flow; edge buttons fixed at the window edges
+   preview their panel on hover and pin it on click. */
+.editor-header,
+.editor-footer-slot {
+    display: contents;
+}
+
+/* In focus mode, previews use the same horizontal inset as the editor
+   inside main. Keep the footer slot transparent so EntryFooter retains
+   its normal rounded pill, background, and height. */
+.editor-pane.focus .editor-header,
+.editor-pane.focus .editor-footer-slot {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    z-index: 70;
+    background: transparent;
+    transition: transform 200ms ease, visibility 0s linear 200ms;
+    visibility: hidden;
+}
+
+.editor-pane.focus .editor-header {
+    top: 16px;
+    transform: translateY(-100%);
+    background: var(--color-surface);
+    box-shadow: 0 6px 16px var(--elevation-shadow);
+}
+
+.editor-pane.focus .editor-footer-slot {
+    bottom: 16px;
+    transform: translateY(100%);
+}
+
+/* :not(.pinned) so a stale preview class can never override the
+   in-flow pinned state (bug 5). */
+.editor-pane.focus .editor-header:not(.pinned).preview,
+.editor-pane.focus .editor-footer-slot:not(.pinned).preview {
+    transform: translateY(0);
+    visibility: visible;
+    transition: transform 200ms ease, visibility 0s;
+}
+
+/* Pinned panels rejoin normal flow. Real wrapper boxes allow the pin
+   transition to animate from the preview position to the flow position. */
+.editor-pane.focus .editor-header.pinned,
+.editor-pane.focus .editor-footer-slot.pinned {
+    position: static;
+    left: auto;
+    right: auto;
+    top: auto;
+    bottom: auto;
+    transform: none;
+    transition: none;
+    visibility: visible;
+    background: transparent;
+    box-shadow: none;
+}
+
+/* Edge buttons: always visible in focus mode, centered at the edges.
+   Above the hover overlays (z-index 70) so they stay hoverable. */
+.edge-group {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 80;
+    display: flex;
+    justify-content: center;
+}
+
+.edge-group-top {
+    top: 0;
+}
+
+.edge-group-bottom {
+    bottom: 0;
+}
+
+.edge-toggle {
+    padding: 0.15rem 1rem 0.3rem;
+    font-size: 0.7rem;
+    line-height: 1;
+    color: var(--color-ink-muted);
+    background: var(--bar-veil);
+    backdrop-filter: blur(5px);
+    border: 1px solid var(--color-border-subtle);
+    cursor: pointer;
+}
+
+.edge-group-top .edge-toggle {
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+}
+
+.edge-group-bottom .edge-toggle {
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    padding: 0.3rem 1rem 0.15rem;
+}
+
+.edge-toggle:hover {
+    color: var(--color-ink-primary);
+    background-color: var(--color-accent-soft);
+}
+
+/* Hover preview is driven by the .preview class (JS hover state with a
+   hide delay), so the panel stays usable while the cursor moves into it. */
+@media (prefers-reduced-motion: reduce) {
+    .editor-pane.focus .editor-header,
+    .editor-pane.focus .editor-footer-slot,
+    .editor-pane.focus .editor-header.pinned,
+    .editor-pane.focus .editor-footer-slot.pinned {
+        transition: none;
+    }
+}
+
+@media (max-width: 760px) {
+    .editor-pane.focus .editor-header,
+    .editor-pane.focus .editor-footer-slot {
+        left: 12px;
+        right: 12px;
+    }
+}

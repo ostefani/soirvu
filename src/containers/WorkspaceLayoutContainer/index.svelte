@@ -5,7 +5,7 @@
     import { MAIN_MIN, DIVIDERS_WIDTH, PANE_MIN, createModel, paneWidths } from './constants.js';
     import { PANE_LABELS } from './data.js';
 
-    let { folders, entries, children, entryLabel = 'Entries' } = $props();
+    let { folders, entries, children, entryLabel = 'Entries', focusMode = false } = $props();
     let model = $state(createModel());
     let animating = $state(false);
     const widths = $derived(paneWidths(model));
@@ -40,6 +40,7 @@
 
 <div
     class="workspace"
+    class:focus={focusMode}
     class:animating
     ontransitionend={finishAnimation}
     {@attach observeWorkspace}

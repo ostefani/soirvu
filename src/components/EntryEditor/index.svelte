@@ -1,5 +1,5 @@
 <script>
-    import { onMount } from 'svelte';
+    import { onDestroy, onMount, tick } from 'svelte';
     import EditorSurface from './EditorSurface/index.svelte';
     import EntryFooter from './EntryFooter/index.svelte';
     import EntryMeta from './EntryMeta/index.svelte';
@@ -34,6 +34,8 @@
         onBodyChange,
         attachFiles,
         deleteEntry,
+        focusMode,
+        onToggleFocus,
     } = $props();
 
     const pickerOpen = $derived(links.linkPicker !== null);
@@ -44,7 +46,100 @@
     let paneEl = $state(null);
     let linkPopoverEl = $state.raw(null);
     let linkPopoverDismissed = $state(true);
+    let headerPinned = $state(false);
+    let footerPinned = $state(false);
+    let headerPreview = $state(false);
+    let footerPreview = $state(false);
     const titleField = { name: 'title', placeholder: ENTRY_EDITOR_TEXT.titlePlaceholder };
+
+    // Grace period before a hover preview hides, so the cursor can travel
+    // diagonally from the edge arrow into the panel without flicker.
+    const PREVIEW_HIDE_DELAY = 150;
+    let previewTimers = { header: null, footer: null };
+
+    function cancelPreviewHide(which) {
+        if (previewTimers[which] !== null) {
+            clearTimeout(previewTimers[which]);
+            previewTimers[which] = null;
+        }
+    }
+
+    function schedulePreviewHide(which) {
+        cancelPreviewHide(which);
+        previewTimers[which] = setTimeout(() => {
+            previewTimers[which] = null;
+            if (which === 'header') headerPreview = false;
+            else footerPreview = false;
+        }, PREVIEW_HIDE_DELAY);
+    }
+
+    function showPreview(which) {
+        cancelPreviewHide(which);
+        if (which === 'header') headerPreview = true;
+        else footerPreview = true;
+    }
+
+    // A pinned panel ignores hover entirely (bug 3).
+    function onEdgeEnter(which) {
+        if (which === 'header' ? headerPinned : footerPinned) return;
+        showPreview(which);
+    }
+
+    function onEdgeLeave(which) {
+        // A pinned panel is in-flow; the cursor is inside it, so a
+        // pending hide must never fire (bug 5).
+        if (which === 'header' ? headerPinned : footerPinned) return;
+        schedulePreviewHide(which);
+    }
+
+    async function togglePin(which) {
+        cancelPreviewHide(which);
+        if (which === 'header') headerPreview = false;
+        else footerPreview = false;
+
+        const isPinned = which === 'header' ? headerPinned : footerPinned;
+        if (isPinned) {
+            if (which === 'header') headerPinned = false;
+            else footerPinned = false;
+            return;
+        }
+
+        const selector = which === 'header' ? '.editor-header' : '.editor-footer-slot';
+        const panel = paneEl?.querySelector(selector);
+        const start = panel?.getBoundingClientRect();
+        if (which === 'header') headerPinned = true;
+        else footerPinned = true;
+
+        // Let the panel join normal flow, then animate it from the exact
+        // hover position to its in-flow position (FLIP). This avoids the
+        // old slide-away-then-pop-in effect.
+        await tick();
+        if (!panel?.isConnected || !start || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const end = panel.getBoundingClientRect();
+        const deltaY = start.top - end.top;
+        if (Math.abs(deltaY) < 1) return;
+        panel.animate(
+            { transform: [`translateY(${deltaY}px)`, 'translateY(0)'] },
+            { duration: 220, easing: 'ease-in-out' },
+        );
+    }
+
+    function clearAllPreviews() {
+        cancelPreviewHide('header');
+        cancelPreviewHide('footer');
+        headerPreview = false;
+        footerPreview = false;
+    }
+
+    onDestroy(clearAllPreviews);
+
+    // Exiting focus mode must never leave a pinned panel behind.
+    $effect(() => {
+        if (focusMode) return;
+        headerPinned = false;
+        footerPinned = false;
+        clearAllPreviews();
+    });
 
     function trackLinkPopover(node) {
         linkPopoverEl = node;
@@ -112,7 +207,24 @@
 }} />
 
 {#if ready}
-    <div class="editor-pane" bind:this={paneEl}>
+    <div class="editor-pane" class:focus={focusMode} bind:this={paneEl}>
+        {#if focusMode}
+            <div
+                class="edge-group edge-group-top"
+                role="presentation"
+                onmouseenter={() => onEdgeEnter('header')}
+                onmouseleave={() => onEdgeLeave('header')}>
+                <button
+                    class="edge-toggle"
+                    class:pinned={headerPinned}
+                    aria-pressed={headerPinned}
+                    aria-label={headerPinned ? ENTRY_EDITOR_TEXT.unpinHeaderLabel : ENTRY_EDITOR_TEXT.pinHeaderLabel}
+                    title={headerPinned ? ENTRY_EDITOR_TEXT.unpinHeaderLabel : ENTRY_EDITOR_TEXT.pinHeaderLabel}
+                    onclick={() => togglePin('header')}>
+                    {headerPinned ? '▾' : '▵'}
+                </button>
+            </div>
+        {/if}
         <EntryMeta
             entryDate={draft.entryDate}
             mood={draft.mood}
@@ -125,13 +237,21 @@
             onCopyNoteLink={links.copyNoteLink}
             {onField} />
 
-        <Input field={titleField} class="title-input" value={draft.title} oninput={onTitleInput} disabled={frozen} />
-        <EditorToolbar
-            selection={info}
-            disabled={frozen || pickerOpen}
-            onCommand={(name, arg) => editor?.exec(name, arg)}
-            onAttach={() => fileInput?.click()}
-            onLinkEntry={links.openLinkPicker} />
+        <div
+            class="editor-header"
+            role="presentation"
+            class:pinned={headerPinned}
+            class:preview={headerPreview}
+            onmouseenter={() => onEdgeEnter('header')}
+            onmouseleave={() => onEdgeLeave('header')}>
+            <Input field={titleField} class="title-input" value={draft.title} oninput={onTitleInput} disabled={frozen} />
+            <EditorToolbar
+                selection={info}
+                disabled={frozen || pickerOpen}
+                onCommand={(name, arg) => editor?.exec(name, arg)}
+                onAttach={() => fileInput?.click()}
+                onLinkEntry={links.openLinkPicker} />
+        </div>
         <input type="file" multiple hidden bind:this={fileInput} onchange={onFilesPicked} />
         <EditorSurface
             initialMarkdown={draft.body}
@@ -183,13 +303,40 @@
                 {deleteError}
             </p>
         {/if}
-        <EntryFooter
-            {status}
-            {saveConflict}
-            {history}
-            navigating={links.navigating}
-            goBack={onBack}
-            remove={deleteEntry} />
+        {#if focusMode}
+            <div
+                class="edge-group edge-group-bottom"
+                role="presentation"
+                onmouseenter={() => onEdgeEnter('footer')}
+                onmouseleave={() => onEdgeLeave('footer')}>
+                <button
+                    class="edge-toggle"
+                    class:pinned={footerPinned}
+                    aria-pressed={footerPinned}
+                    aria-label={footerPinned ? ENTRY_EDITOR_TEXT.unpinFooterLabel : ENTRY_EDITOR_TEXT.pinFooterLabel}
+                    title={footerPinned ? ENTRY_EDITOR_TEXT.unpinFooterLabel : ENTRY_EDITOR_TEXT.pinFooterLabel}
+                    onclick={() => togglePin('footer')}>
+                    {footerPinned ? '▵' : '▾'}
+                </button>
+            </div>
+        {/if}
+        <div
+            class="editor-footer-slot"
+            role="presentation"
+            class:pinned={footerPinned}
+            class:preview={footerPreview}
+            onmouseenter={() => onEdgeEnter('footer')}
+            onmouseleave={() => onEdgeLeave('footer')}>
+            <EntryFooter
+                {status}
+                {saveConflict}
+                {history}
+                navigating={links.navigating}
+                goBack={onBack}
+                remove={deleteEntry}
+                focusMode={focusMode}
+                onToggleFocus={onToggleFocus} />
+        </div>
     </div>
 {:else if loadFailed}
     <p class="note" role="status">
