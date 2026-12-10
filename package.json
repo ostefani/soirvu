@@ -1,7 +1,7 @@
 {
     "name": "soirvu",
     "private": true,
-    "version": "1.1.1",
+    "version": "1.2.0",
     "license": "MIT",
     "type": "module",
     "scripts": {
@@ -14,13 +14,13 @@
         "leak": "sh scripts/leak-test.sh crates/soirvu-core"
     },
     "dependencies": {
-        "@tauri-apps/api": "^2",
+        "@tauri-apps/api": "^2.13.0",
         "markdown-it": "15.0.3",
         "prosemirror-model": "1.25.12"
     },
     "devDependencies": {
         "@sveltejs/vite-plugin-svelte": "^7.3.1",
-        "@tauri-apps/cli": "^2",
+        "@tauri-apps/cli": "^2.13.0",
         "happy-dom": "21.0.4",
         "svelte": "^5.57.2",
         "vite": "^8.3.4"

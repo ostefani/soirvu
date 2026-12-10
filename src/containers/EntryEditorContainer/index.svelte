@@ -11,6 +11,8 @@
 
     let {
         entryId,
+        focusMode = false,
+        onToggleFocus = null,
         onDeleted,
         onSaved,
         onBack,
@@ -118,6 +120,8 @@
     loadProblem={session.loadProblem}
     saveConflict={session.saveConflict}
     frozen={session.frozen}
+    focusMode={focusMode}
+    onToggleFocus={onToggleFocus}
     status={session.status}
     deleteError={session.deleteError}
     {draft}

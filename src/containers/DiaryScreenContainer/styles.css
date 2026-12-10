@@ -27,6 +27,11 @@
     box-shadow: 0 16px 0 0 var(--separator-shadow);
 }
 
+/* Focus view: the editor footer keeps the exit affordance, so the head can go. */
+.diary-screen.focus .diary-head {
+    display: none;
+}
+
 .diary-menu {
     display: flex;
     align-items: center;

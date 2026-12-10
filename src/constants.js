@@ -24,6 +24,7 @@ export const VAULT_STATUS = {
 
 export const KEYBOARD_SHORTCUT = {
     LOCK_KEY: 'l',
+    FOCUS_KEY: 'f',
 };
 
 export const EVENT_TYPE = {

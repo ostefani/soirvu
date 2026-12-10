@@ -14,6 +14,7 @@
     import Button from '@/components/Button/index.svelte';
     import SearchContainer from '@/containers/SearchContainer/index.svelte';
     import NoteComponent from '@/components/NoteComponent/index.svelte';
+    import { matchesFocusShortcut } from '@/lib/focus-mode.js';
     import { DIARY_ERRORS } from './errors.js';
     import { createFolderScope } from './folder-scope.svelte.js';
     import { createSearch } from './search.svelte.js';
@@ -27,6 +28,18 @@
     const onThisDay = createOnThisDay();
 
     let selectedId = $state(null);
+    let focusMode = $state(false);
+
+    function toggleFocus() {
+        focusMode = !focusMode;
+    }
+
+    // Focus view: Cmd/Ctrl+Shift+F while an entry is open
+    function handleKeydown(event) {
+        if (!matchesFocusShortcut(event, selectedId !== null)) return;
+        event.preventDefault();
+        toggleFocus();
+    }
     let revealedEntry = $state.raw(null);
     let revealVersion = $state(0);
     let folderMutationTick = $state(0);
@@ -251,6 +264,7 @@
                 } catch (failure) {
                     if (selectedId === id && (failure === 'entry_not_found' || failure === 'invalid_input')) {
                         selectedId = null;
+                        focusMode = false;
                         revealedEntry = null;
                     } else {
                         error = resolveErrorText(DIARY_ERRORS, failure).text;
@@ -266,13 +280,16 @@
 
     async function handleDeleted() {
         selectedId = null;
+        focusMode = false;
         bumpNavigation();
         // Deleting changes direct-entry counts too.
         await folderScope.load();
     }
 </script>
 
-<div class="diary-screen">
+<svelte:window onkeydown={handleKeydown} />
+
+<div class="diary-screen" class:focus={focusMode}>
     <header class="diary-head">
         <span class="vault-label">{vault?.name}</span>
         <div class="diary-menu">
@@ -288,7 +305,7 @@
         </div>
         {#if error}<p class="form-error">{error}</p>{/if}
     </header>
-    <WorkspaceLayoutContainer entryLabel={folderScope.folderName ?? (folderScope.selection.kind === 'root' ? 'ROOT' : 'ROOT · Show All')}>
+    <WorkspaceLayoutContainer focusMode={focusMode} entryLabel={folderScope.folderName ?? (folderScope.selection.kind === 'root' ? 'ROOT' : 'ROOT · Show All')}>
         {#snippet folders()}
             <TagsContainer
                 version={navVersion}
@@ -330,6 +347,8 @@
                     <EntryEditorContainer
                         bind:this={editorRef}
                         entryId={selectedId}
+                        focusMode={focusMode}
+                        onToggleFocus={toggleFocus}
                         folders={folderScope.folders}
                         {navRestore}
                         {canGoBack}
@@ -338,7 +357,10 @@
                         onOpenEntry={({ id }) => selectEntry(id, { push: true, reveal: true })}
                         onNavBack={() => goHistory(-1)}
                         onNavForward={() => goHistory(1)}
-                        onBack={() => (selectedId = null)}
+                        onBack={() => {
+                            selectedId = null;
+                            focusMode = false;
+                        }}
                         onDeleted={handleDeleted}
                         onSaved={bumpNavigation} />
                 {/key}

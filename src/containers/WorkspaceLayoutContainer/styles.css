@@ -13,6 +13,17 @@
     transition: grid-template-columns 240ms ease;
 }
 
+/* Focus view: hide navigation chrome and let the editor fill the grid. */
+.workspace.focus {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.focus .navigation-pane,
+.workspace.focus > :global(.pane-divider),
+.workspace.focus .collapsed-divider {
+    display: none;
+}
+
 .navigation-pane {
     display: flex;
     flex-direction: column;
@@ -112,6 +123,11 @@
 
     .workspace-main {
         grid-column: 1 / -1;
+    }
+
+    .workspace.focus {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
     }
 }
 
