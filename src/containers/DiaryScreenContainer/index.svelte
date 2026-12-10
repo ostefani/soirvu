@@ -14,7 +14,7 @@
     import Button from '@/components/Button/index.svelte';
     import SearchContainer from '@/containers/SearchContainer/index.svelte';
     import NoteComponent from '@/components/NoteComponent/index.svelte';
-    import { KEYBOARD_SHORTCUT } from '@/constants.js';
+    import { matchesFocusShortcut } from '@/lib/focus-mode.js';
     import { DIARY_ERRORS } from './errors.js';
     import { createFolderScope } from './folder-scope.svelte.js';
     import { createSearch } from './search.svelte.js';
@@ -36,12 +36,7 @@
 
     // Focus view: Cmd/Ctrl+Shift+F while an entry is open
     function handleKeydown(event) {
-        if (selectedId === null) return;
-        const isFocusShortcut =
-            (event.metaKey || event.ctrlKey) &&
-            event.shiftKey &&
-            event.key.toLowerCase() === KEYBOARD_SHORTCUT.FOCUS_KEY;
-        if (!isFocusShortcut || event.repeat) return;
+        if (!matchesFocusShortcut(event, selectedId !== null)) return;
         event.preventDefault();
         toggleFocus();
     }

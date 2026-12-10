@@ -11,6 +11,7 @@
     import { ENTRY_EDITOR_TEXT } from './data.js';
     import { LINK_POPOVER_ACTIONS } from './constants.js';
     import { loadProblemText } from './labels.js';
+    import { focusPanelPinAnimation } from '@/lib/focus-mode.js';
 
     let {
         ready,
@@ -116,12 +117,12 @@
         await tick();
         if (!panel?.isConnected || !start || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
         const end = panel.getBoundingClientRect();
-        const deltaY = start.top - end.top;
-        if (Math.abs(deltaY) < 1) return;
-        panel.animate(
-            { transform: [`translateY(${deltaY}px)`, 'translateY(0)'] },
-            { duration: 220, easing: 'ease-in-out' },
+        const animation = focusPanelPinAnimation(
+            start.top,
+            end.top,
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches,
         );
+        if (animation) panel.animate(animation.keyframes, animation.options);
     }
 
     function clearAllPreviews() {
