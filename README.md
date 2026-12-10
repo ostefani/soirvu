@@ -47,6 +47,7 @@ Open SoirVu, choose a location for your vault and create a passphrase. Save the 
 - [x] **Encrypted vault** — entries live in a SQLCipher database; attachments are stored as separately encrypted files. Keys are derived with Argon2id and wrapped in LUKS-style key slots, so changing your passphrase doesn't re-encrypt your diary.
 - [x] **Recovery key** — a randomly generated key shown once at setup lets you back in if the passphrase is forgotten. Without either, the diary is unrecoverable — by design.
 - [x] **Markdown, always** — entries are stored as Markdown and edited in a WYSIWYG editor built on ProseMirror. Export entries and attachments to a folder, or use `soirvu-cli` to verify or export a vault without the app. Exports are unencrypted.
+- [x] **Editor focus mode** — expand the editor to full screen, hide diary navigation and pin preview panels while writing (Shift + Command + F on Macs or press <Focus> button in the UI) [Demo](./docs/assets/soirvu-focus-mode.mp4)
 - [x] **Your choice of location** — the vault is an ordinary folder: internal disk, external drive, or a mounted encrypted disk image.
 - [x] **Backups and sync** — make encrypted backups manually or on a schedule. Optional sync writes encrypted bundles to a separate folder that another tool or a USB drive can carry between devices.
 - [x] **Encrypted full-text search** — search runs inside the encrypted database; nothing is indexed in plaintext.
