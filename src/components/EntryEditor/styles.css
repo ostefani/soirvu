@@ -163,6 +163,12 @@
     transition: transform 200ms ease, visibility 0s;
 }
 
+/* Give the transparent footer pill enough contrast while it is only a
+   hover preview. Pinning clears .preview and restores its normal fill. */
+.editor-pane.focus .editor-footer-slot:not(.pinned).preview :global(.editor-footer) {
+    background-color: var(--separator-shadow);
+}
+
 /* Pinned panels rejoin normal flow. Real wrapper boxes allow the pin
    transition to animate from the preview position to the flow position. */
 .editor-pane.focus .editor-header.pinned,
