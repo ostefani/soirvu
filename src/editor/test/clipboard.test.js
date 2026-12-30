@@ -2,12 +2,271 @@
 // Copyright (c) 2026 Olha Stefanishyna
 
 import test from 'node:test';
+import { Window } from 'happy-dom';
 import assert from 'node:assert/strict';
 import { makePasteHandler, parseMarkdown, serializeMarkdown } from '../index.js';
 import { EditorState, TextSelection } from '../state.js';
 import { applyInputRules, inputRulesPlugin, keymapPlugin, undoInputRule } from '../rules.js';
 import { insertTextIn } from '../commands.js';
 import { EditorView } from '../view.js';
+
+test('the code block copy button copies only the code, without Markdown fences', async () => {
+    const copied = [];
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('```js\nconst answer = 42;\nconsole.log(answer);\n```\n\nafter') }),
+        copyText: async (text) => { copied.push(text); },
+        copyBlock: { pos: 0 },
+        copyButton: null,
+        composing: false,
+    });
+    let prevented = false;
+    await view.onCopyButtonClick({ preventDefault() { prevented = true; } });
+    assert.deepEqual(copied, ['const answer = 42;\nconsole.log(answer);']);
+    assert.equal(prevented, true);
+    assert.equal(serializeMarkdown(view.state.doc), '```js\nconst answer = 42;\nconsole.log(answer);\n```\n\nafter');
+});
+
+test('the code block copy button is inert outside a code block or while composing', async () => {
+    const copied = [];
+    for (const [copyBlock, composing] of [[{ pos: 0 }, false], [{ pos: 9 }, false], [{ pos: 9 }, true], [null, false]]) {
+        const view = Object.assign(Object.create(EditorView.prototype), {
+            state: EditorState.create({ doc: parseMarkdown('opening\n\n```\ncode\n```') }),
+            copyText: async (text) => { copied.push(text); },
+            copyBlock,
+            copyButton: null,
+            composing,
+        });
+        await view.onCopyButtonClick({ preventDefault() {} });
+    }
+    assert.deepEqual(copied, ['code']);
+});
+
+test('a clipboard completion for one block does not label another block Copied', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied);
+    let resolveCopy;
+    view.copyText = (text) => {
+        copied.push(text);
+        return new Promise((resolve) => { resolveCopy = resolve; });
+    };
+    const [elA, elB] = dom.childNodes;
+    elA.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    elB.getBoundingClientRect = () => ({ top: 300, bottom: 360, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+
+    view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
+    const pending = view.onCopyButtonClick({ preventDefault() {} });
+    // The real hover transition must invalidate the pending request.
+    view.onHoverBlock({ target: elB.firstChild, clientY: 320 });
+    resolveCopy();
+    assert.equal(await pending, true);
+    assert.deepEqual(copied, ['aaa']);
+    assert.equal(view.copyButton.textContent, 'Copy');
+});
+
+test('editing the targeted block while a copy is pending suppresses its feedback but keeps the button', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\none\n```', copied);
+    let resolveCopy;
+    view.copyText = (text) => {
+        copied.push(text);
+        return new Promise((resolve) => { resolveCopy = resolve; });
+    };
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    const pending = view.onCopyButtonClick({ preventDefault() {} });
+    const tr = view.state.tr().insert(4, [view.state.schema.text(' two')]);
+    tr.setSelection(new TextSelection(8));
+    view.updateState(view.state.apply(tr));
+    assert.equal(view.copyButton.style.display, 'block');
+    assert.equal(view.copyButton.textContent, 'Copy');
+
+    resolveCopy();
+    assert.equal(await pending, true);
+    assert.deepEqual(copied, ['one']);
+    assert.equal(view.copyButton.style.display, 'block');
+    assert.equal(view.copyButton.textContent, 'Copy');
+    assert.equal(view.copyFeedbackTimer, null);
+});
+
+test('hiding an already hidden copy button mutates nothing', () => {
+    let mutations = 0;
+    const button = {
+        style: { display: 'block' },
+        textContent: 'Copy',
+        title: 'Copy code',
+        getAttribute: () => 'Copy code',
+        setAttribute() { mutations++; },
+    };
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        copyBlock: { pos: 0 },
+        copyButton: button,
+        copyLiveRegion: null,
+        copyFeedbackTimer: null,
+    });
+    view.hideCopyButton();
+    assert.equal(button.style.display, 'none');
+    const afterFirst = mutations;
+    view.hideCopyButton();
+    view.hideCopyButton();
+    assert.equal(mutations, afterFirst);
+});
+
+test('moving the caret into a code block shows the copy button, and leaving hides it', (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const view = new EditorView(dom, {
+        state: EditorState.create({ doc: parseMarkdown('intro\n\n```js\nconst a = 1;\n```') }),
+        dispatchTransaction(tr) { this.state = this.state.apply(tr); },
+    });
+    t.after(() => {
+        view.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+    const select = (pos) => view.updateState(view.state.apply(view.state.tr().setSelection(new TextSelection(pos))));
+    select(9);
+    const button = document.querySelector('.code-copy-button');
+    assert(button, 'copy button exists');
+    assert.equal(button.style.display, 'block');
+    assert.equal(view.copyBlock.source, 'selection');
+    select(2);
+    assert.equal(button.style.display, 'none');
+});
+
+function mountCopyView(t, markdown, copied) {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const view = new EditorView(dom, {
+        state: EditorState.create({ doc: parseMarkdown(markdown) }),
+        dispatchTransaction(tr) { this.state = this.state.apply(tr); },
+        copyText: async (text) => { copied.push(text); },
+    });
+    t.after(() => {
+        view.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+    return { view, dom, window };
+}
+
+test('a click after layout moved the block from under the button copies nothing', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied);
+    const holder = { rect: { top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 } };
+    const elA = dom.childNodes[0];
+    elA.getBoundingClientRect = () => holder.rect;
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+    const hoverA = () => view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
+    const click = () => view.onCopyButtonClick({ preventDefault() {} });
+
+    hoverA();
+    assert.equal(await click(), true);
+    assert.deepEqual(copied, ['aaa']);
+
+    hoverA();
+    holder.rect = { ...holder.rect, top: 300, bottom: 360 };
+    assert.equal(await click(), false);
+    assert.deepEqual(copied, ['aaa']);
+    assert.equal(view.copyButton.style.display, 'none');
+
+    holder.rect = { top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 };
+    hoverA();
+    elA.remove();
+    assert.equal(await click(), false);
+    assert.deepEqual(copied, ['aaa']);
+});
+
+test('hover does not retarget or hide a keyboard-focused copy button', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied);
+    const [elA, elB] = dom.childNodes;
+    elA.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    elB.getBoundingClientRect = () => ({ top: 300, bottom: 360, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+
+    view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
+    const button = view.copyButton;
+    button.focus();
+    assert.equal(document.activeElement, button);
+    const posA = view.copyBlock.pos;
+
+    view.onHoverBlock({ target: elB.firstChild, clientY: 320 });
+    assert.equal(view.copyBlock.pos, posA);
+    assert.equal(button.style.display, 'block');
+    assert.equal(await view.onCopyButtonClick({ preventDefault() {} }), true);
+    assert.deepEqual(copied, ['aaa']);
+});
+
+test('editing inside the targeted block keeps the same copy target', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, 'intro\n\n```js\nconst a = 1;\n```', copied);
+    view.updateState(view.state.apply(view.state.tr().setSelection(new TextSelection(9))));
+    const before = view.copyBlock;
+    assert(before);
+
+    const tr = view.state.tr().insert(9, [view.state.schema.text('x')]);
+    tr.setSelection(new TextSelection(10));
+    view.updateState(view.state.apply(tr));
+
+    assert.equal(view.copyBlock, before);
+    assert.equal(view.copyButton.style.display, 'block');
+    assert.equal(view.copyBlock.el, dom.childNodes[1]);
+    assert.equal(await view.onCopyButtonClick({ preventDefault() {} }), true);
+    assert.deepEqual(copied, ['cxonst a = 1;']);
+});
+
+test('hovering a code block shows the copy button at its top-right, outside the editor content', (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const view = new EditorView(dom, {
+        state: EditorState.create({ doc: parseMarkdown('intro\n\n```js\nconst a = 1;\n```\n\noutro') }),
+        dispatchTransaction(tr) { this.state = this.state.apply(tr); },
+    });
+    t.after(() => {
+        view.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+    const rect = { top: 100, bottom: 180, left: 40, right: 420, width: 380, height: 80 };
+    const codeBlockEl = dom.childNodes[1];
+    codeBlockEl.getBoundingClientRect = () => rect;
+    dom.getBoundingClientRect = () => ({ ...rect, left: 60 });
+    view.onHoverBlock({ target: codeBlockEl.firstChild, clientY: 120 });
+    const button = document.querySelector('.code-copy-button');
+    assert(button, 'copy button exists');
+    assert.equal(button.parentNode, document.body);
+    assert.equal(button.style.display, 'block');
+    assert.equal(button.style.top, '106px');
+    assert.equal(button.style.left, '414px');
+    assert.equal(dom.textContent.includes('Copy'), false);
+    view.onHoverBlock({ target: dom.childNodes[0], clientY: 120 });
+    assert.equal(button.style.display, 'none');
+});
 
 test('copy preserves markup in a backward selection and pastes it as Markdown', () => {
     const source = EditorState.create({ doc: parseMarkdown('Before *italic* after') });

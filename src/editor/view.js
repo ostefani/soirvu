@@ -31,6 +31,7 @@ import { tokenize } from "./highlight.js";
 import { serializeMarkdown } from "./markdown.js";
 import { completeMarkdownLink, isMacLineDelete } from "./rules.js";
 import { classifyHref } from "../lib/entry-target.js";
+import { copyText } from "../lib/clipboard.js";
 
 const MARKDOWN_CLIPBOARD_TYPE = "text/x-soirvu-markdown";
 const TEXT_WRAPPER_TAGS = new Set(["SPAN", "CODE", "EM", "STRONG", "DEL", "A"]);
@@ -103,11 +104,17 @@ export class EditorView {
         this.onTaskToggle = options.onTaskToggle || null;
         this.onPasteText = options.onPasteText || null;
         this.onAttachFile = options.onAttachFile || null;
+        this.copyText = options.copyText || copyText;
         this.composing = false;
         this.compositionBlock = null;
         this.syncingSelection = false;
         this.dragHandle = null;
         this.dragState = null;
+        this.copyButton = null;
+        this.copyBlock = null;
+        this.copyFeedbackTimer = null;
+        this.copyRequestId = 0;
+        this.copyLiveRegion = null;
 
         el.classList.add("ProseMirror");
         el.setAttribute("contenteditable", String(this.editable()));
@@ -317,8 +324,26 @@ export class EditorView {
         this.state = newState;
         if (newState.doc !== oldDoc) {
             this.reconcile(oldDoc, newState.doc);
+            // Clipboard feedback and button visibility have
+            // independent lifecycles: any document change may have
+            // altered the very code a pending copy captured, so
+            // invalidate the request and clear its label even when
+            // the button itself stays targeted below.
+            if (this.copyBlock) {
+                this.invalidateCopyRequest();
+                this.resetCopyButtonFeedback();
+            }
+            // A document change can also move or replace the block
+            // the copy button points at, and its stored position
+            // alone no longer identifies that block. Revalidate
+            // it: a block still starting at that position stays
+            // targeted (no hide/show cycle per keystroke),
+            // anything else is dropped and re-acquired by the
+            // selection sync below.
+            this.revalidateCopyButton();
         }
         this.syncSelection();
+        this.syncCopyButtonForSelection();
     }
 
     setEditable(value) {
@@ -334,8 +359,13 @@ export class EditorView {
         this.composing = false;
         this.compositionBlock = null;
         this.unbindEvents();
+        this.hideCopyButton();
+        clearTimeout(this.copyFeedbackTimer);
+        this.copyFeedbackTimer = null;
         if (this.dragHandle) this.dragHandle.remove();
         if (this.dropLine) this.dropLine.remove();
+        if (this.copyButton) this.copyButton.remove();
+        if (this.copyLiveRegion) this.copyLiveRegion.remove();
     }
 
     // -- block drag handles (Phase 7, §6.5) --------------------------------
@@ -347,6 +377,14 @@ export class EditorView {
     // indexes the editor's children directly, so nothing
     // foreign may sit among them. Pointer events only — the
     // move is a single transaction, a single undo step.
+    //
+    // The code copy button follows the same rule: one button on
+    // document.body, pinned to the top-right corner of the code
+    // block under the pointer. It never enters the editor tree,
+    // so it cannot be selected, typed into, or copied as content;
+    // a click copies the block node's text — the code itself,
+    // without the Markdown fences or language a selection copy
+    // would serialize.
 
     ensureDragEls() {
         if (this.dragHandle) return;
@@ -366,8 +404,191 @@ export class EditorView {
         this.dropLine = line;
     }
 
+    ensureCopyButton() {
+        if (this.copyButton) return;
+        const live = document.createElement("span");
+        live.className = "code-copy-live";
+        live.setAttribute("aria-live", "polite");
+        document.body.appendChild(live);
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "code-copy-button";
+        copy.textContent = "Copy";
+        copy.title = "Copy code";
+        copy.setAttribute("aria-label", "Copy code");
+        copy.style.display = "none";
+        copy.addEventListener("mousedown", (e) => this.onCopyButtonMouseDown(e));
+        copy.addEventListener("click", (e) => this.onCopyButtonClick(e));
+        document.body.appendChild(copy);
+        this.copyLiveRegion = live;
+        this.copyButton = copy;
+    }
+
+    invalidateCopyRequest() {
+        this.copyRequestId = (this.copyRequestId ?? 0) + 1;
+        return this.copyRequestId;
+    }
+
+    copyButtonHasFocus() {
+        return Boolean(this.copyButton && document.activeElement === this.copyButton);
+    }
+
+    syncCopyButton(blockEl, rect, source = "hover") {
+        // A keyboard-focused button keeps the block it was focused
+        // for: pointer hover must not silently retarget it (Enter
+        // would then copy a block the user never focused on), nor
+        // hide it from under the keyboard user.
+        if (source === "hover" && this.copyButtonHasFocus()) return;
+        if (blockEl._node?.type.name !== "code_block") {
+            this.hideCopyButton();
+            return;
+        }
+        this.ensureCopyButton();
+        const top = rect.top + 6;
+        // The stylesheet anchors the button by its right edge
+        // (translateX(-100%)), so the left coordinate is the
+        // block's right edge and no layout read is needed; a
+        // wider feedback label grows leftwards, not past the edge.
+        const left = Math.max(6, rect.right - 6);
+        if (this.copyBlock?.pos !== blockEl._pos || this.copyBlock?.source !== source) {
+            this.invalidateCopyRequest();
+            this.copyBlock = { pos: blockEl._pos, source, el: blockEl, top, left };
+            this.resetCopyButtonFeedback();
+        } else {
+            this.copyBlock.el = blockEl;
+            this.copyBlock.top = top;
+            this.copyBlock.left = left;
+        }
+        const button = this.copyButton;
+        if (button.style.display !== "block") button.style.display = "block";
+        if (button.style.top !== top + "px") button.style.top = top + "px";
+        if (button.style.left !== left + "px") button.style.left = left + "px";
+    }
+
+    revalidateCopyButton() {
+        if (!this.copyBlock) return;
+        let node = null;
+        let index = -1;
+        try {
+            node = this.state.doc.nodeAt(this.copyBlock.pos);
+            index = this.state.doc.resolve(this.copyBlock.pos).index(0);
+        } catch {
+            node = null;
+        }
+        const el = index >= 0 ? this.dom?.childNodes[index] : null;
+        if (!node || node.type.name !== "code_block" || !el || el._node !== node) {
+            this.hideCopyButton();
+            return;
+        }
+        // The block still starts at the stored position (edits
+        // inside it keep its start), so the target survives the
+        // edit: refresh the element the reconciler rendered for
+        // it instead of hiding and re-showing on every keystroke.
+        // The click-time geometry check below remains the backstop
+        // for edits that moved a different block into this spot.
+        this.copyBlock.el = el;
+    }
+
+    syncCopyButtonForSelection() {
+        if (!this.dom?.childNodes || !this.state?.selection) return;
+        const hideIfSelectionSourced = () => {
+            if (this.copyBlock?.source === "selection") this.hideCopyButton();
+        };
+        if (this.composing || this.state.selection.type !== "text") {
+            hideIfSelectionSourced();
+            return;
+        }
+        const $pos = this.state.doc.resolve(this.state.selection.head);
+        if ($pos.depth < 1) {
+            hideIfSelectionSourced();
+            return;
+        }
+        const index = $pos.index(0);
+        const node = this.state.doc.child(index);
+        if (node.type.name !== "code_block") {
+            hideIfSelectionSourced();
+            return;
+        }
+        const el = this.dom.childNodes[index];
+        if (!el || el._node !== node) return;
+        this.syncCopyButton(el, el.getBoundingClientRect(), "selection");
+    }
+
+    hideCopyButton() {
+        this.invalidateCopyRequest();
+        if (!this.copyBlock) return;
+        this.copyBlock = null;
+        this.resetCopyButtonFeedback();
+        if (this.copyButton) this.copyButton.style.display = "none";
+    }
+
+    resetCopyButtonFeedback() {
+        clearTimeout(this.copyFeedbackTimer);
+        this.copyFeedbackTimer = null;
+        if (!this.copyButton) return;
+        if (this.copyButton.textContent !== "Copy") this.copyButton.textContent = "Copy";
+        if (this.copyButton.title !== "Copy code") this.copyButton.title = "Copy code";
+        if (this.copyButton.getAttribute("aria-label") !== "Copy code") {
+            this.copyButton.setAttribute("aria-label", "Copy code");
+        }
+        if (this.copyLiveRegion?.textContent) this.copyLiveRegion.textContent = "";
+    }
+
+    showCopyButtonFeedback(label) {
+        if (!this.copyButton) return;
+        this.copyButton.textContent = label;
+        this.copyButton.title = label;
+        this.copyButton.setAttribute("aria-label", label);
+        if (this.copyLiveRegion) this.copyLiveRegion.textContent = label;
+        clearTimeout(this.copyFeedbackTimer);
+        this.copyFeedbackTimer = setTimeout(() => this.resetCopyButtonFeedback(), 1600);
+    }
+
+    onCopyButtonMouseDown(e) {
+        // Keep the editor's caret and selection where they are:
+        // pressing the button must not move focus or collapse
+        // the selection it is about to copy from the model.
+        e.preventDefault();
+    }
+
+    async onCopyButtonClick(e) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        if (this.composing || !this.copyBlock) return false;
+        const node = this.state.doc.nodeAt(this.copyBlock.pos);
+        if (!node || node.type.name !== "code_block") return false;
+        // A document position alone cannot prove the button still
+        // sits over that block: layout changes (images loading,
+        // sidebars resizing, collapsibles toggling) can move a
+        // different block underneath it without any scroll,
+        // resize, or edit. One geometry read on this user-initiated
+        // click is cheap insurance against copying the wrong code
+        // into a terminal; on mismatch, hide and cancel.
+        const target = this.copyBlock;
+        if (target.el) {
+            const rect = target.el.getBoundingClientRect();
+            const anchored = target.top !== undefined && target.left !== undefined &&
+                Math.abs(rect.top + 6 - target.top) <= 1 &&
+                Math.abs(Math.max(6, rect.right - 6) - target.left) <= 1;
+            if (!target.el.isConnected || target.el._node !== node || !anchored) {
+                this.hideCopyButton();
+                return false;
+            }
+        }
+        const text = node.textContent;
+        const requestId = this.invalidateCopyRequest();
+        try {
+            await this.copyText(text);
+        } catch {
+            if (requestId === this.copyRequestId) this.showCopyButtonFeedback("Copy failed");
+            return false;
+        }
+        if (requestId === this.copyRequestId) this.showCopyButtonFeedback("Copied");
+        return true;
+    }
+
     onHoverBlock(e) {
-        if (this.dragState || !this.editable()) return;
+        if (this.dragState) return;
         // In the editor gutter, the pointer targets the editor itself.
         const blockEl = e.target === this.dom
             ? Array.from(this.dom.children).find((el) => {
@@ -377,19 +598,27 @@ export class EditorView {
             : this.topBlockOf(e.target);
         if (!blockEl || blockEl._pos === undefined) {
             this.hideDragHandle();
+            if (!this.copyButtonHasFocus()) this.hideCopyButton();
             return;
         }
-        this.ensureDragEls();
         const rect = blockEl.getBoundingClientRect();
-        const editorRect = this.dom.getBoundingClientRect();
-        this.dragBlock = { el: blockEl, pos: blockEl._pos, node: blockEl._node };
-        this.dragHandle.style.left = Math.max(0, editorRect.left - 22) + "px";
-        this.dragHandle.style.display = "block";
-        // Keep the grip beside the pointer in tall blocks. From a
-        // lower code line, the pointer can cross the gutter directly.
-        const height = this.dragHandle.offsetHeight;
-        const top = Math.max(rect.top, Math.min(e.clientY - height / 2, rect.bottom - height));
-        this.dragHandle.style.top = top + "px";
+        if (this.editable()) {
+            this.ensureDragEls();
+            const editorRect = this.dom.getBoundingClientRect();
+            this.dragBlock = { el: blockEl, pos: blockEl._pos, node: blockEl._node };
+            this.dragHandle.style.left = Math.max(0, editorRect.left - 22) + "px";
+            this.dragHandle.style.display = "block";
+            // Keep the grip beside the pointer in tall blocks. From a
+            // lower code line, the pointer can cross the gutter directly.
+            const height = this.dragHandle.offsetHeight;
+            const top = Math.max(rect.top, Math.min(e.clientY - height / 2, rect.bottom - height));
+            this.dragHandle.style.top = top + "px";
+        } else if (this.dragHandle) {
+            this.dragHandle.style.display = "none";
+        }
+        // Copying code stays available in a read-only entry; only
+        // dragging a block needs an editable document.
+        this.syncCopyButton(blockEl, rect);
     }
 
     hideDragHandle() {
@@ -401,6 +630,7 @@ export class EditorView {
         if (!this.dragBlock || !this.editable()) return;
         e.preventDefault();
         e.stopPropagation();
+        this.hideCopyButton();
         const blocks = [];
         let pos = 0;
         this.state.doc.content.forEach((node, _o, index) => {
@@ -685,9 +915,15 @@ export class EditorView {
                 if (this.linkPress) this.linkPress.dragged = true;
             },
             mouseleave: (e) => {
-                // Moving onto the handle itself is not leaving:
-                // it sits outside the editor, in the gutter.
-                if (e.relatedTarget !== this.dragHandle) this.hideDragHandle();
+                // Moving onto the handle or the copy button itself
+                // is not leaving: both sit outside the editor. A
+                // keyboard-focused copy button likewise stays put
+                // when the pointer leaves.
+                if (e.relatedTarget !== this.dragHandle && e.relatedTarget !== this.copyButton &&
+                    !this.copyButtonHasFocus()) {
+                    this.hideDragHandle();
+                    this.hideCopyButton();
+                }
             },
             click: (e) => this.onClick(e),
             auxclick: (e) => {
@@ -701,6 +937,17 @@ export class EditorView {
         }
         this.selectionHandler = () => this.onSelectionChange();
         document.addEventListener("selectionchange", this.selectionHandler);
+        // The copy button is fixed to the block's on-screen corner;
+        // scrolling any container (the editor, a code block
+        // sideways, an ancestor, or the document) or resizing the
+        // viewport moves the block, so the button hides until the
+        // next hover or selection instead of copying a stale block.
+        this.scrollHandler = () => this.hideCopyButton();
+        document.addEventListener("scroll", this.scrollHandler, true);
+        this.copyButtonWindow = document.defaultView || null;
+        if (this.copyButtonWindow) {
+            this.copyButtonWindow.addEventListener("resize", this.scrollHandler);
+        }
     }
 
     unbindEvents() {
@@ -709,6 +956,10 @@ export class EditorView {
             this.dom.removeEventListener(name, fn);
         }
         document.removeEventListener("selectionchange", this.selectionHandler);
+        if (this.scrollHandler) document.removeEventListener("scroll", this.scrollHandler, true);
+        if (this.copyButtonWindow) {
+            this.copyButtonWindow.removeEventListener("resize", this.scrollHandler);
+        }
         this.handlers = null;
     }
 
