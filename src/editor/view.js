@@ -31,6 +31,8 @@ import { tokenize } from "./highlight.js";
 import { serializeMarkdown } from "./markdown.js";
 import { completeMarkdownLink, isMacLineDelete } from "./rules.js";
 import { classifyHref } from "../lib/entry-target.js";
+import { copyText } from "../lib/clipboard.js";
+import { CopyButtonController } from "./copy-button.js";
 
 const MARKDOWN_CLIPBOARD_TYPE = "text/x-soirvu-markdown";
 const TEXT_WRAPPER_TAGS = new Set(["SPAN", "CODE", "EM", "STRONG", "DEL", "A"]);
@@ -103,6 +105,12 @@ export class EditorView {
         this.onTaskToggle = options.onTaskToggle || null;
         this.onPasteText = options.onPasteText || null;
         this.onAttachFile = options.onAttachFile || null;
+        this.copyButtonController = new CopyButtonController({
+            root: el,
+            copyText: options.copyText || copyText,
+            getState: () => this.state,
+            isComposing: () => this.composing,
+        });
         this.composing = false;
         this.compositionBlock = null;
         this.syncingSelection = false;
@@ -317,8 +325,10 @@ export class EditorView {
         this.state = newState;
         if (newState.doc !== oldDoc) {
             this.reconcile(oldDoc, newState.doc);
+            this.copyButtonController.onDocumentChange();
         }
         this.syncSelection();
+        this.copyButtonController.onSelectionChange();
     }
 
     setEditable(value) {
@@ -334,6 +344,7 @@ export class EditorView {
         this.composing = false;
         this.compositionBlock = null;
         this.unbindEvents();
+        this.copyButtonController.destroy();
         if (this.dragHandle) this.dragHandle.remove();
         if (this.dropLine) this.dropLine.remove();
     }
@@ -347,6 +358,10 @@ export class EditorView {
     // indexes the editor's children directly, so nothing
     // foreign may sit among them. Pointer events only — the
     // move is a single transaction, a single undo step.
+    //
+    // The code copy button follows the same rule but lives in
+    // copy-button.js: CopyButtonController owns its lifecycle,
+    // and the view only tells it which block is hovered.
 
     ensureDragEls() {
         if (this.dragHandle) return;
@@ -367,7 +382,7 @@ export class EditorView {
     }
 
     onHoverBlock(e) {
-        if (this.dragState || !this.editable()) return;
+        if (this.dragState) return;
         // In the editor gutter, the pointer targets the editor itself.
         const blockEl = e.target === this.dom
             ? Array.from(this.dom.children).find((el) => {
@@ -377,19 +392,27 @@ export class EditorView {
             : this.topBlockOf(e.target);
         if (!blockEl || blockEl._pos === undefined) {
             this.hideDragHandle();
+            this.copyButtonController.onHover(null, null);
             return;
         }
-        this.ensureDragEls();
         const rect = blockEl.getBoundingClientRect();
-        const editorRect = this.dom.getBoundingClientRect();
-        this.dragBlock = { el: blockEl, pos: blockEl._pos, node: blockEl._node };
-        this.dragHandle.style.left = Math.max(0, editorRect.left - 22) + "px";
-        this.dragHandle.style.display = "block";
-        // Keep the grip beside the pointer in tall blocks. From a
-        // lower code line, the pointer can cross the gutter directly.
-        const height = this.dragHandle.offsetHeight;
-        const top = Math.max(rect.top, Math.min(e.clientY - height / 2, rect.bottom - height));
-        this.dragHandle.style.top = top + "px";
+        if (this.editable()) {
+            this.ensureDragEls();
+            const editorRect = this.dom.getBoundingClientRect();
+            this.dragBlock = { el: blockEl, pos: blockEl._pos, node: blockEl._node };
+            this.dragHandle.style.left = Math.max(0, editorRect.left - 22) + "px";
+            this.dragHandle.style.display = "block";
+            // Keep the grip beside the pointer in tall blocks. From a
+            // lower code line, the pointer can cross the gutter directly.
+            const height = this.dragHandle.offsetHeight;
+            const top = Math.max(rect.top, Math.min(e.clientY - height / 2, rect.bottom - height));
+            this.dragHandle.style.top = top + "px";
+        } else if (this.dragHandle) {
+            this.dragHandle.style.display = "none";
+        }
+        // Copying code stays available in a read-only entry; only
+        // dragging a block needs an editable document.
+        this.copyButtonController.onHover(blockEl, rect);
     }
 
     hideDragHandle() {
@@ -401,6 +424,7 @@ export class EditorView {
         if (!this.dragBlock || !this.editable()) return;
         e.preventDefault();
         e.stopPropagation();
+        this.copyButtonController.onDragStart();
         const blocks = [];
         let pos = 0;
         this.state.doc.content.forEach((node, _o, index) => {
@@ -685,9 +709,11 @@ export class EditorView {
                 if (this.linkPress) this.linkPress.dragged = true;
             },
             mouseleave: (e) => {
-                // Moving onto the handle itself is not leaving:
-                // it sits outside the editor, in the gutter.
+                // The drag handle and the copy button are separate
+                // controls with separate lifecycles: moving onto
+                // one external control must not pin the other.
                 if (e.relatedTarget !== this.dragHandle) this.hideDragHandle();
+                this.copyButtonController.onMouseLeave(e.relatedTarget);
             },
             click: (e) => this.onClick(e),
             auxclick: (e) => {
@@ -701,6 +727,7 @@ export class EditorView {
         }
         this.selectionHandler = () => this.onSelectionChange();
         document.addEventListener("selectionchange", this.selectionHandler);
+        this.copyButtonController.bind();
     }
 
     unbindEvents() {
@@ -709,6 +736,7 @@ export class EditorView {
             this.dom.removeEventListener(name, fn);
         }
         document.removeEventListener("selectionchange", this.selectionHandler);
+        this.copyButtonController.unbind();
         this.handlers = null;
     }
 
