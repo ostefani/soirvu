@@ -9,34 +9,43 @@ import { EditorState, TextSelection } from '../state.js';
 import { applyInputRules, inputRulesPlugin, keymapPlugin, undoInputRule } from '../rules.js';
 import { insertTextIn } from '../commands.js';
 import { EditorView } from '../view.js';
+import { CopyButtonController } from '../copy-button.js';
+
+function stubController(host, copied) {
+    const controller = new CopyButtonController({
+        root: null,
+        copyText: async (text) => { copied.push(text); },
+        getState: () => host.state,
+        isComposing: () => host.composing,
+    });
+    return controller;
+}
 
 test('the code block copy button copies only the code, without Markdown fences', async () => {
     const copied = [];
-    const view = Object.assign(Object.create(EditorView.prototype), {
+    const host = {
         state: EditorState.create({ doc: parseMarkdown('```js\nconst answer = 42;\nconsole.log(answer);\n```\n\nafter') }),
-        copyText: async (text) => { copied.push(text); },
-        copyBlock: { pos: 0 },
-        copyButton: null,
         composing: false,
-    });
+    };
+    const controller = stubController(host, copied);
+    controller.target = { pos: 0 };
     let prevented = false;
-    await view.onCopyButtonClick({ preventDefault() { prevented = true; } });
+    await controller.onClick({ preventDefault() { prevented = true; } });
     assert.deepEqual(copied, ['const answer = 42;\nconsole.log(answer);']);
     assert.equal(prevented, true);
-    assert.equal(serializeMarkdown(view.state.doc), '```js\nconst answer = 42;\nconsole.log(answer);\n```\n\nafter');
+    assert.equal(serializeMarkdown(host.state.doc), '```js\nconst answer = 42;\nconsole.log(answer);\n```\n\nafter');
 });
 
 test('the code block copy button is inert outside a code block or while composing', async () => {
     const copied = [];
-    for (const [copyBlock, composing] of [[{ pos: 0 }, false], [{ pos: 9 }, false], [{ pos: 9 }, true], [null, false]]) {
-        const view = Object.assign(Object.create(EditorView.prototype), {
+    for (const [target, composing] of [[{ pos: 0 }, false], [{ pos: 9 }, false], [{ pos: 9 }, true], [null, false]]) {
+        const host = {
             state: EditorState.create({ doc: parseMarkdown('opening\n\n```\ncode\n```') }),
-            copyText: async (text) => { copied.push(text); },
-            copyBlock,
-            copyButton: null,
             composing,
-        });
-        await view.onCopyButtonClick({ preventDefault() {} });
+        };
+        const controller = stubController(host, copied);
+        controller.target = target;
+        await controller.onClick({ preventDefault() {} });
     }
     assert.deepEqual(copied, ['code']);
 });
@@ -44,8 +53,9 @@ test('the code block copy button is inert outside a code block or while composin
 test('a clipboard completion for one block does not label another block Copied', async (t) => {
     const copied = [];
     const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied);
+    const controller = view.copyButtonController;
     let resolveCopy;
-    view.copyText = (text) => {
+    controller.copyText = (text) => {
         copied.push(text);
         return new Promise((resolve) => { resolveCopy = resolve; });
     };
@@ -55,41 +65,43 @@ test('a clipboard completion for one block does not label another block Copied',
     dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
 
     view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
-    const pending = view.onCopyButtonClick({ preventDefault() {} });
+    const pending = controller.onClick({ preventDefault() {} });
     // The real hover transition must invalidate the pending request.
     view.onHoverBlock({ target: elB.firstChild, clientY: 320 });
     resolveCopy();
     assert.equal(await pending, true);
     assert.deepEqual(copied, ['aaa']);
-    assert.equal(view.copyButton.textContent, 'Copy');
+    assert.equal(controller.button.textContent, 'Copy');
 });
 
 test('editing the targeted block while a copy is pending suppresses its feedback but keeps the button', async (t) => {
     const copied = [];
     const { view, dom } = mountCopyView(t, '```\none\n```', copied);
+    const controller = view.copyButtonController;
     let resolveCopy;
-    view.copyText = (text) => {
+    controller.copyText = (text) => {
         copied.push(text);
         return new Promise((resolve) => { resolveCopy = resolve; });
     };
-    const el = dom.childNodes[0];
-    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
-    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
-
-    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
-    const pending = view.onCopyButtonClick({ preventDefault() {} });
+    // Selection-driven from the start, and the edit keeps the
+    // selection inside the same block: the source never changes,
+    // so only document-change invalidation can suppress feedback.
+    view.updateState(view.state.apply(view.state.tr().setSelection(new TextSelection(2))));
+    assert.equal(controller.target.source, 'selection');
+    const pending = controller.onClick({ preventDefault() {} });
     const tr = view.state.tr().insert(4, [view.state.schema.text(' two')]);
     tr.setSelection(new TextSelection(8));
     view.updateState(view.state.apply(tr));
-    assert.equal(view.copyButton.style.display, 'block');
-    assert.equal(view.copyButton.textContent, 'Copy');
+    assert.equal(controller.target.source, 'selection');
+    assert.equal(controller.button.style.display, 'block');
+    assert.equal(controller.button.textContent, 'Copy');
 
     resolveCopy();
     assert.equal(await pending, true);
     assert.deepEqual(copied, ['one']);
-    assert.equal(view.copyButton.style.display, 'block');
-    assert.equal(view.copyButton.textContent, 'Copy');
-    assert.equal(view.copyFeedbackTimer, null);
+    assert.equal(controller.button.style.display, 'block');
+    assert.equal(controller.button.textContent, 'Copy');
+    assert.equal(controller.feedbackTimer, null);
 });
 
 test('hiding an already hidden copy button mutates nothing', () => {
@@ -101,17 +113,14 @@ test('hiding an already hidden copy button mutates nothing', () => {
         getAttribute: () => 'Copy code',
         setAttribute() { mutations++; },
     };
-    const view = Object.assign(Object.create(EditorView.prototype), {
-        copyBlock: { pos: 0 },
-        copyButton: button,
-        copyLiveRegion: null,
-        copyFeedbackTimer: null,
-    });
-    view.hideCopyButton();
+    const controller = stubController({ state: null, composing: false }, []);
+    controller.button = button;
+    controller.target = { pos: 0 };
+    controller.hide();
     assert.equal(button.style.display, 'none');
     const afterFirst = mutations;
-    view.hideCopyButton();
-    view.hideCopyButton();
+    controller.hide();
+    controller.hide();
     assert.equal(mutations, afterFirst);
 });
 
@@ -139,7 +148,7 @@ test('moving the caret into a code block shows the copy button, and leaving hide
     const button = document.querySelector('.code-copy-button');
     assert(button, 'copy button exists');
     assert.equal(button.style.display, 'block');
-    assert.equal(view.copyBlock.source, 'selection');
+    assert.equal(view.copyButtonController.target.source, 'selection');
     select(2);
     assert.equal(button.style.display, 'none');
 });
@@ -175,7 +184,7 @@ test('a click after layout moved the block from under the button copies nothing'
     elA.getBoundingClientRect = () => holder.rect;
     dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
     const hoverA = () => view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
-    const click = () => view.onCopyButtonClick({ preventDefault() {} });
+    const click = () => view.copyButtonController.onClick({ preventDefault() {} });
 
     hoverA();
     assert.equal(await click(), true);
@@ -185,7 +194,7 @@ test('a click after layout moved the block from under the button copies nothing'
     holder.rect = { ...holder.rect, top: 300, bottom: 360 };
     assert.equal(await click(), false);
     assert.deepEqual(copied, ['aaa']);
-    assert.equal(view.copyButton.style.display, 'none');
+    assert.equal(view.copyButtonController.button.style.display, 'none');
 
     holder.rect = { top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 };
     hoverA();
@@ -203,15 +212,16 @@ test('hover does not retarget or hide a keyboard-focused copy button', async (t)
     dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
 
     view.onHoverBlock({ target: elA.firstChild, clientY: 120 });
-    const button = view.copyButton;
+    const controller = view.copyButtonController;
+    const button = controller.button;
     button.focus();
     assert.equal(document.activeElement, button);
-    const posA = view.copyBlock.pos;
+    const posA = controller.target.pos;
 
     view.onHoverBlock({ target: elB.firstChild, clientY: 320 });
-    assert.equal(view.copyBlock.pos, posA);
+    assert.equal(controller.target.pos, posA);
     assert.equal(button.style.display, 'block');
-    assert.equal(await view.onCopyButtonClick({ preventDefault() {} }), true);
+    assert.equal(await controller.onClick({ preventDefault() {} }), true);
     assert.deepEqual(copied, ['aaa']);
 });
 
@@ -219,18 +229,148 @@ test('editing inside the targeted block keeps the same copy target', async (t) =
     const copied = [];
     const { view, dom } = mountCopyView(t, 'intro\n\n```js\nconst a = 1;\n```', copied);
     view.updateState(view.state.apply(view.state.tr().setSelection(new TextSelection(9))));
-    const before = view.copyBlock;
+    const controller = view.copyButtonController;
+    const before = controller.target;
     assert(before);
 
     const tr = view.state.tr().insert(9, [view.state.schema.text('x')]);
     tr.setSelection(new TextSelection(10));
     view.updateState(view.state.apply(tr));
 
-    assert.equal(view.copyBlock, before);
-    assert.equal(view.copyButton.style.display, 'block');
-    assert.equal(view.copyBlock.el, dom.childNodes[1]);
-    assert.equal(await view.onCopyButtonClick({ preventDefault() {} }), true);
+    assert.equal(controller.target, before);
+    assert.equal(controller.button.style.display, 'block');
+    assert.equal(controller.target.el, dom.childNodes[1]);
+    assert.equal(await controller.onClick({ preventDefault() {} }), true);
     assert.deepEqual(copied, ['cxonst a = 1;']);
+});
+
+test('mouse-leave hides the drag handle and the copy button independently', (t) => {
+    const copied = [];
+    const { view, dom, window } = mountCopyView(t, '```\naaa\n```', copied);
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    const controller = view.copyButtonController;
+    assert.equal(view.dragHandle.style.display, 'block');
+    assert.equal(controller.button.style.display, 'block');
+
+    controller.button.focus();
+    dom.dispatchEvent(new window.MouseEvent('mouseleave', { relatedTarget: null }));
+    assert.equal(view.dragHandle.style.display, 'none');
+    assert.equal(controller.button.style.display, 'block');
+
+    controller.button.blur();
+    dom.dispatchEvent(new window.MouseEvent('mouseleave', { relatedTarget: null }));
+    assert.equal(controller.button.style.display, 'none');
+});
+
+test('repeated bind and unbind are harmless and stop scroll invalidation', (t) => {
+    const copied = [];
+    const { view, dom, window } = mountCopyView(t, '```\naaa\n```', copied);
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+    const controller = view.copyButtonController;
+    const scroll = () => document.body.dispatchEvent(new window.Event('scroll', { bubbles: true }));
+
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    controller.bind();
+    controller.bind();
+    controller.unbind();
+    controller.unbind();
+    scroll();
+    assert.equal(controller.button.style.display, 'block');
+
+    controller.bind();
+    scroll();
+    assert.equal(controller.button.style.display, 'none');
+});
+
+test('destroying during a pending copy prevents delayed feedback and removes the controls', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied);
+    const controller = view.copyButtonController;
+    let resolveCopy;
+    controller.copyText = (text) => {
+        copied.push(text);
+        return new Promise((resolve) => { resolveCopy = resolve; });
+    };
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    const pending = controller.onClick({ preventDefault() {} });
+    view.destroy();
+    resolveCopy();
+    assert.equal(await pending, true);
+    assert.deepEqual(copied, ['aaa']);
+    assert.equal(document.querySelector('.code-copy-button'), null);
+    assert.equal(document.querySelector('.code-copy-live'), null);
+});
+
+test('clipboard failure announces Copy failed and expires back to Copy', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied);
+    const controller = view.copyButtonController;
+    controller.copyText = async () => { throw new Error('refused'); };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        const el = dom.childNodes[0];
+        view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+        assert.equal(await controller.onClick({ preventDefault() {} }), false);
+        assert.equal(controller.button.textContent, 'Copy failed');
+        assert.equal(document.querySelector('.code-copy-live').textContent, 'Copy failed');
+        t.mock.timers.tick(1600);
+        assert.equal(controller.button.textContent, 'Copy');
+        assert.equal(document.querySelector('.code-copy-live').textContent, '');
+    } finally {
+        t.mock.timers.reset();
+    }
+});
+
+test('re-rendering unchanged state mutates no DOM', async (t) => {
+    const copied = [];
+    const { view, dom, window } = mountCopyView(t, '```\naaa\n```', copied);
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    const controller = view.copyButtonController;
+
+    let mutations = 0;
+    const observer = new window.MutationObserver(() => { mutations++; });
+    observer.observe(controller.button, { attributes: true, childList: true, characterData: true, subtree: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    mutations = 0;
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    controller.onDocumentChange();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    observer.disconnect();
+    assert.equal(mutations, 0);
+});
+
+test('multiple controllers operate independently', async () => {
+    const copiedA = [];
+    const copiedB = [];
+    const hostA = { state: EditorState.create({ doc: parseMarkdown('```\naaa\n```') }), composing: false };
+    const hostB = { state: EditorState.create({ doc: parseMarkdown('```\nbbb\n```') }), composing: false };
+    const controllerA = stubController(hostA, copiedA);
+    const controllerB = stubController(hostB, copiedB);
+    controllerA.target = { pos: 0 };
+    controllerB.target = { pos: 0 };
+
+    assert.equal(await controllerA.onClick({ preventDefault() {} }), true);
+    assert.deepEqual(copiedA, ['aaa']);
+    assert.deepEqual(copiedB, []);
+    assert.equal(controllerB.target.pos, 0);
+
+    controllerA.hide();
+    assert.equal(controllerA.target, null);
+    assert.equal(controllerB.target.pos, 0);
+    assert.equal(await controllerB.onClick({ preventDefault() {} }), true);
+    assert.deepEqual(copiedB, ['bbb']);
 });
 
 test('hovering a code block shows the copy button at its top-right, outside the editor content', (t) => {
