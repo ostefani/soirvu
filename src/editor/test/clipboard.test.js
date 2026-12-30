@@ -21,6 +21,12 @@ function stubController(host, copied) {
     return controller;
 }
 
+const FAKE_RECT = { top: 0, bottom: 10, left: 0, right: 100, width: 100, height: 10 };
+
+function fakeBlockEl(node, pos) {
+    return { _node: node, _pos: pos, isConnected: true, getBoundingClientRect: () => FAKE_RECT };
+}
+
 test('the code block copy button copies only the code, without Markdown fences', async () => {
     const copied = [];
     const host = {
@@ -28,7 +34,7 @@ test('the code block copy button copies only the code, without Markdown fences',
         composing: false,
     };
     const controller = stubController(host, copied);
-    controller.target = { pos: 0 };
+    controller.onHover(fakeBlockEl(host.state.doc.child(0), 0), FAKE_RECT);
     let prevented = false;
     await controller.onClick({ preventDefault() { prevented = true; } });
     assert.deepEqual(copied, ['const answer = 42;\nconsole.log(answer);']);
@@ -38,27 +44,32 @@ test('the code block copy button copies only the code, without Markdown fences',
 
 test('the code block copy button is inert outside a code block or while composing', async () => {
     const copied = [];
-    for (const [target, composing] of [[{ pos: 0 }, false], [{ pos: 9 }, false], [{ pos: 9 }, true], [null, false]]) {
+    for (const [index, pos, composing] of [[0, 0, false], [1, 9, false], [1, 9, true]]) {
         const host = {
             state: EditorState.create({ doc: parseMarkdown('opening\n\n```\ncode\n```') }),
-            composing,
+            composing: false,
         };
         const controller = stubController(host, copied);
-        controller.target = target;
+        controller.onHover(fakeBlockEl(host.state.doc.child(index), pos), FAKE_RECT);
+        host.composing = composing;
         await controller.onClick({ preventDefault() {} });
     }
+    const idle = stubController({
+        state: EditorState.create({ doc: parseMarkdown('opening\n\n```\ncode\n```') }),
+        composing: false,
+    }, copied);
+    await idle.onClick({ preventDefault() {} });
     assert.deepEqual(copied, ['code']);
 });
 
 test('a clipboard completion for one block does not label another block Copied', async (t) => {
     const copied = [];
-    const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied);
-    const controller = view.copyButtonController;
     let resolveCopy;
-    controller.copyText = (text) => {
+    const { view, dom } = mountCopyView(t, '```\naaa\n```\n\n```\nbbb\n```', copied, (text) => {
         copied.push(text);
         return new Promise((resolve) => { resolveCopy = resolve; });
-    };
+    });
+    const controller = view.copyButtonController;
     const [elA, elB] = dom.childNodes;
     elA.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
     elB.getBoundingClientRect = () => ({ top: 300, bottom: 360, left: 40, right: 420, width: 380, height: 60 });
@@ -76,13 +87,12 @@ test('a clipboard completion for one block does not label another block Copied',
 
 test('editing the targeted block while a copy is pending suppresses its feedback but keeps the button', async (t) => {
     const copied = [];
-    const { view, dom } = mountCopyView(t, '```\none\n```', copied);
-    const controller = view.copyButtonController;
     let resolveCopy;
-    controller.copyText = (text) => {
+    const { view, dom } = mountCopyView(t, '```\none\n```', copied, (text) => {
         copied.push(text);
         return new Promise((resolve) => { resolveCopy = resolve; });
-    };
+    });
+    const controller = view.copyButtonController;
     // Selection-driven from the start, and the edit keeps the
     // selection inside the same block: the source never changes,
     // so only document-change invalidation can suppress feedback.
@@ -104,24 +114,27 @@ test('editing the targeted block while a copy is pending suppresses its feedback
     assert.equal(controller.feedbackTimer, null);
 });
 
-test('hiding an already hidden copy button mutates nothing', () => {
+test('hiding an already hidden copy button mutates nothing', async (t) => {
+    const copied = [];
+    const { view, dom, window } = mountCopyView(t, '```\naaa\n```', copied);
+    const el = dom.childNodes[0];
+    el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
+    dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
+    view.onHoverBlock({ target: el.firstChild, clientY: 120 });
+    const controller = view.copyButtonController;
+
     let mutations = 0;
-    const button = {
-        style: { display: 'block' },
-        textContent: 'Copy',
-        title: 'Copy code',
-        getAttribute: () => 'Copy code',
-        setAttribute() { mutations++; },
-    };
-    const controller = stubController({ state: null, composing: false }, []);
-    controller.button = button;
-    controller.target = { pos: 0 };
-    controller.hide();
-    assert.equal(button.style.display, 'none');
-    const afterFirst = mutations;
-    controller.hide();
-    controller.hide();
-    assert.equal(mutations, afterFirst);
+    const observer = new window.MutationObserver(() => { mutations++; });
+    observer.observe(controller.button, { attributes: true, childList: true, characterData: true, subtree: true });
+    controller.onMouseLeave(null);
+    assert.equal(controller.button.style.display, 'none');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    mutations = 0;
+    controller.onMouseLeave(null);
+    controller.onMouseLeave(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    observer.disconnect();
+    assert.equal(mutations, 0);
 });
 
 test('moving the caret into a code block shows the copy button, and leaving hides it', (t) => {
@@ -153,7 +166,7 @@ test('moving the caret into a code block shows the copy button, and leaving hide
     assert.equal(button.style.display, 'none');
 });
 
-function mountCopyView(t, markdown, copied) {
+function mountCopyView(t, markdown, copied, copyTextImpl) {
     const window = new Window();
     const keys = ['document', 'Node', 'NodeFilter'];
     const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -163,7 +176,7 @@ function mountCopyView(t, markdown, copied) {
     const view = new EditorView(dom, {
         state: EditorState.create({ doc: parseMarkdown(markdown) }),
         dispatchTransaction(tr) { this.state = this.state.apply(tr); },
-        copyText: async (text) => { copied.push(text); },
+        copyText: copyTextImpl || (async (text) => { copied.push(text); }),
     });
     t.after(() => {
         view.destroy();
@@ -230,16 +243,12 @@ test('editing inside the targeted block keeps the same copy target', async (t) =
     const { view, dom } = mountCopyView(t, 'intro\n\n```js\nconst a = 1;\n```', copied);
     view.updateState(view.state.apply(view.state.tr().setSelection(new TextSelection(9))));
     const controller = view.copyButtonController;
-    const before = controller.target;
-    assert(before);
 
     const tr = view.state.tr().insert(9, [view.state.schema.text('x')]);
     tr.setSelection(new TextSelection(10));
     view.updateState(view.state.apply(tr));
 
-    assert.equal(controller.target, before);
     assert.equal(controller.button.style.display, 'block');
-    assert.equal(controller.target.el, dom.childNodes[1]);
     assert.equal(await controller.onClick({ preventDefault() {} }), true);
     assert.deepEqual(copied, ['cxonst a = 1;']);
 });
@@ -289,13 +298,12 @@ test('repeated bind and unbind are harmless and stop scroll invalidation', (t) =
 
 test('destroying during a pending copy prevents delayed feedback and removes the controls', async (t) => {
     const copied = [];
-    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied);
-    const controller = view.copyButtonController;
     let resolveCopy;
-    controller.copyText = (text) => {
+    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied, (text) => {
         copied.push(text);
         return new Promise((resolve) => { resolveCopy = resolve; });
-    };
+    });
+    const controller = view.copyButtonController;
     const el = dom.childNodes[0];
     el.getBoundingClientRect = () => ({ top: 100, bottom: 160, left: 40, right: 420, width: 380, height: 60 });
     dom.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 60, right: 700, width: 640, height: 600 });
@@ -312,9 +320,8 @@ test('destroying during a pending copy prevents delayed feedback and removes the
 
 test('clipboard failure announces Copy failed and expires back to Copy', async (t) => {
     const copied = [];
-    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied);
+    const { view, dom } = mountCopyView(t, '```\naaa\n```', copied, async () => { throw new Error('refused'); });
     const controller = view.copyButtonController;
-    controller.copyText = async () => { throw new Error('refused'); };
     t.mock.timers.enable({ apis: ['setTimeout'] });
     try {
         const el = dom.childNodes[0];
@@ -358,17 +365,15 @@ test('multiple controllers operate independently', async () => {
     const hostB = { state: EditorState.create({ doc: parseMarkdown('```\nbbb\n```') }), composing: false };
     const controllerA = stubController(hostA, copiedA);
     const controllerB = stubController(hostB, copiedB);
-    controllerA.target = { pos: 0 };
-    controllerB.target = { pos: 0 };
+    controllerA.onHover(fakeBlockEl(hostA.state.doc.child(0), 0), FAKE_RECT);
+    controllerB.onHover(fakeBlockEl(hostB.state.doc.child(0), 0), FAKE_RECT);
 
     assert.equal(await controllerA.onClick({ preventDefault() {} }), true);
     assert.deepEqual(copiedA, ['aaa']);
     assert.deepEqual(copiedB, []);
-    assert.equal(controllerB.target.pos, 0);
 
-    controllerA.hide();
-    assert.equal(controllerA.target, null);
-    assert.equal(controllerB.target.pos, 0);
+    controllerA.onHover(null, null);
+    assert.equal(await controllerA.onClick({ preventDefault() {} }), false);
     assert.equal(await controllerB.onClick({ preventDefault() {} }), true);
     assert.deepEqual(copiedB, ['bbb']);
 });

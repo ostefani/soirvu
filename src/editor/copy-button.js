@@ -74,6 +74,9 @@ export class CopyButtonController {
     }
 
     onHover(blockEl, rect) {
+        // A keyboard-focused button keeps the block it was focused
+        // for: pointer hover must not silently retarget it (Enter
+        // would then copy a block the user never focused on).
         if (this.hasFocus()) return;
         if (!blockEl || blockEl._node?.type.name !== "code_block") {
             this.hide();
@@ -120,13 +123,14 @@ export class CopyButtonController {
     onDocumentChange() {
         // Any document change may have altered the very code a
         // pending copy captured, so invalidate its feedback even
-        // when the target block survives revalidation below.
+        // when the target block survives revalidation below. A
+        // failed revalidation hides (and renders) by itself, so
+        // only a surviving target needs the follow-up render.
         if (this.target) {
             this.invalidateRequest();
             this.clearFeedback();
         }
-        this.revalidate();
-        this.render();
+        if (this.revalidate()) this.render();
     }
 
     onMouseDown(e) {
@@ -174,10 +178,6 @@ export class CopyButtonController {
     }
 
     sync(blockEl, rect, source) {
-        // A keyboard-focused button keeps the block it was focused
-        // for: pointer hover must not silently retarget it (Enter
-        // would then copy a block the user never focused on).
-        if (source === "hover" && this.hasFocus()) return;
         this.ensure();
         const top = rect.top + 6;
         // The stylesheet anchors the button by its right edge
@@ -198,7 +198,7 @@ export class CopyButtonController {
     }
 
     revalidate() {
-        if (!this.target) return;
+        if (!this.target) return false;
         const { doc } = this.getState();
         let node = null;
         let index = -1;
@@ -211,7 +211,7 @@ export class CopyButtonController {
         const el = index >= 0 ? this.root?.childNodes[index] : null;
         if (!node || node.type.name !== "code_block" || !el || el._node !== node) {
             this.hide();
-            return;
+            return false;
         }
         // The block still starts at the stored position (edits
         // inside it keep its start), so the target survives the
@@ -220,6 +220,7 @@ export class CopyButtonController {
         // The click-time geometry check in onClick remains the
         // backstop for edits that moved a different block here.
         this.target.el = el;
+        return true;
     }
 
     hide() {
@@ -282,10 +283,6 @@ export class CopyButtonController {
         const button = this.document.createElement("button");
         button.type = "button";
         button.className = "code-copy-button";
-        button.textContent = "Copy";
-        button.title = "Copy code";
-        button.setAttribute("aria-label", "Copy code");
-        button.style.display = "none";
         button.addEventListener("mousedown", (e) => this.onMouseDown(e));
         button.addEventListener("click", (e) => this.onClick(e));
         this.document.body.appendChild(button);
