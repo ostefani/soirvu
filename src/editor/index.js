@@ -20,6 +20,7 @@ import { locateLink, selectionInfo, toolbarCommands, toggleTaskAt } from "./tool
 import { schema } from "./schema.js";
 import { isEntryHref } from "../lib/entry-target.js";
 import { parseMarkdown, serializeMarkdown } from "./markdown.js";
+import { copyText as defaultCopyText } from "../lib/clipboard.js";
 
 export { schema, parseMarkdown, serializeMarkdown };
 
@@ -42,12 +43,15 @@ function looksLikeMarkdown(text) {
  *  hard breaks, blank lines as paragraph splits); text that looks
  *  like Markdown is parsed as Markdown. Foreign HTML never enters
  *  the schema. Editor copies explicitly identify their Markdown.
- * @returns {(text: string, state: EditorState, dispatch: (tr: import("./transform.js").Transaction) => void, isMarkdown?: boolean) => void}
+ * @returns {(text: string, state: EditorState, dispatch: (tr: import("./transform.js").Transaction) => void, isMarkdown?: boolean, plainText?: string) => void}
  *   A handler that inserts clipboard text at the current selection.
+ *   `plainText` is the clipboard's readable representation when the
+ *   view could supply one separately; literal destinations (code
+ *   blocks, inline code) always receive it instead of `text`.
  */
 export function makePasteHandler() {
-    return (text, state, dispatch, isMarkdown = false) => {
-        if (!text) return;
+    return (text, state, dispatch, isMarkdown = false, plainText) => {
+        if (!text && !plainText) return;
         const { doc, schema, selection } = state;
         const marks = cursorMarks(state);
         const parent = doc.resolve(selection.from).parent;
@@ -62,11 +66,11 @@ export function makePasteHandler() {
             }
             return deleteSelectionIn(tr, state);
         };
-        const plain = () => tryBuild(state, (tr) => {
+        const plain = (value) => tryBuild(state, (tr) => {
             const pos = replaceSelection(tr);
             const $pos = tr.doc.resolve(pos);
             const block = $pos.parent;
-            const normalized = text.replace(/\r\n?/g, "\n");
+            const normalized = value.replace(/\r\n?/g, "\n");
             const lines = (value) => {
                 const nodes = [];
                 value.split("\n").forEach((line, index) => {
@@ -138,9 +142,15 @@ export function makePasteHandler() {
             tr.replaceRange(start, $pos.after(), new Slice(content, 0, 0));
             tr.setSelection(selectionNear(tr.doc, start + prefix.size + frag.size - 1));
         });
-        const tr = literal
-            ? tryBuild(state, (tr) => insertTextIn(tr, state, text))
-            : ((isMarkdown || looksLikeMarkdown(text)) ? markdown() : null) || plain();
+        const readable = plainText ?? text;
+        let tr;
+        if (literal) {
+            if (!readable) return;
+            tr = tryBuild(state, (tr) => insertTextIn(tr, state, readable));
+        } else {
+            tr = (isMarkdown || looksLikeMarkdown(text)) ? markdown() : null;
+            if (!tr) tr = plain(readable);
+        }
         if (tr?.docChanged) dispatch(tr);
     };
 }
@@ -167,9 +177,13 @@ export function makePasteHandler() {
  * @param {() => void} [options.onSelectionChange] Called after
  *   every transaction, doc or selection, so floating UI (the
  *   selection toolbar) can re-render from query().
+ * @param {(text: string) => Promise<void>} [options.copyText]
+ *   Single-string clipboard writer for programmatic copies
+ *   (code-block button, Copy as Markdown). Defaults to
+ *   lib/clipboard.js.
  */
 export function createEditor(el, options = {}) {
-    const { markdown = "", onChange = () => {}, onOpenLink = null, onRequestLinkPicker = null, onSelectionChange = null, onAttach = null, onAttachmentView = null } = options;
+    const { markdown = "", onChange = () => {}, onOpenLink = null, onRequestLinkPicker = null, onSelectionChange = null, onAttach = null, onAttachmentView = null, copyText = defaultCopyText } = options;
     let readonly = false;
 
     const plugins = [inputRulesPlugin(onRequestLinkPicker), keymapPlugin(schema), historyPlugin()];
@@ -192,6 +206,7 @@ export function createEditor(el, options = {}) {
             if (onOpenLink && href) onOpenLink(href, modified === true);
         },
         onPasteText: makePasteHandler(),
+        copyText,
         onAttachFile: (file) => {
             if (onAttach) onAttach(file);
         },
@@ -216,6 +231,19 @@ export function createEditor(el, options = {}) {
         const active = document.activeElement;
         if (active && view.dom.contains(active)) active.blur();
         view.onCompositionEnd();
+    }
+
+    async function copySelectionAsMarkdown() {
+        const { doc, selection } = view.state;
+        if (selection.empty) return false;
+        const to = selection.type === "node" ? selection.to(doc) : selection.to;
+        const markdown = serializeMarkdown(doc.cut(selection.from, to));
+        try {
+            await copyText(markdown);
+        } catch {
+            return false;
+        }
+        return true;
     }
 
     return {
@@ -270,6 +298,16 @@ export function createEditor(el, options = {}) {
         },
         getMarkdown() {
             return serializeMarkdown(view.state.doc);
+        },
+        /**
+         * Copies only the selected range as Markdown (the explicit
+         * counterpart to ordinary Copy, which yields plain text).
+         * Preserves the selection; dispatches no transaction.
+         * @returns {Promise<boolean>} False for an empty selection
+         *   or a refused clipboard write.
+         */
+        copySelectionAsMarkdown() {
+            return copySelectionAsMarkdown();
         },
         /**
          * Reads plain text for link labels and previews.

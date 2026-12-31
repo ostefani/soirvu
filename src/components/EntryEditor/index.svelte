@@ -251,6 +251,7 @@
                 disabled={frozen || pickerOpen}
                 onCommand={(name, arg) => editor?.exec(name, arg)}
                 onAttach={() => fileInput?.click()}
+                onCopyAsMarkdown={() => editor?.copySelectionAsMarkdown()}
                 onLinkEntry={links.openLinkPicker} />
         </div>
         <input type="file" multiple hidden bind:this={fileInput} onchange={onFilesPicked} />

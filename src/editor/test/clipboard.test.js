@@ -4,12 +4,14 @@
 import test from 'node:test';
 import { Window } from 'happy-dom';
 import assert from 'node:assert/strict';
-import { makePasteHandler, parseMarkdown, serializeMarkdown } from '../index.js';
+import { createEditor, makePasteHandler, parseMarkdown, serializeMarkdown } from '../index.js';
 import { EditorState, TextSelection } from '../state.js';
 import { applyInputRules, inputRulesPlugin, keymapPlugin, undoInputRule } from '../rules.js';
 import { insertTextIn } from '../commands.js';
 import { EditorView } from '../view.js';
 import { CopyButtonController } from '../copy-button.js';
+import { serializeClipboardSelection, serializeHtmlSelection, serializePlainSelection } from '../clipboard-selection.js';
+import { schema } from '../schema.js';
 
 function stubController(host, copied) {
     const controller = new CopyButtonController({
@@ -430,7 +432,8 @@ test('copy preserves markup in a backward selection and pastes it as Markdown', 
         readDOMSelection: () => ({ anchor: 14, head: 8 }),
     });
     view.onCopy(event);
-    assert.equal(flavors.get('text/plain'), '*italic*');
+    assert.equal(flavors.get('text/plain'), 'italic');
+    assert.equal(flavors.get('text/x-soirvu-markdown'), '*italic*');
 
     const destination = EditorState.create({ doc: parseMarkdown('') });
     let pasted;
@@ -445,7 +448,7 @@ test('copy preserves markup in a backward selection and pastes it as Markdown', 
     assert.equal(prevented, 2);
 });
 
-test('cut writes Markdown and removes the live selection in a transaction', () => {
+test('cut writes readable plain text plus Markdown and removes the live selection in a transaction', () => {
     const view = Object.assign(Object.create(EditorView.prototype), {
         state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
         editable: () => true,
@@ -459,6 +462,7 @@ test('cut writes Markdown and removes the live selection in a transaction', () =
         preventDefault() { prevented = true; },
     });
     assert.equal(prevented, true);
+    assert.equal(flavors.get('text/plain'), 'italic');
     assert.equal(flavors.get('text/x-soirvu-markdown'), '*italic*');
     assert.equal(serializeMarkdown(view.state.doc), 'Before  after');
 });
@@ -852,4 +856,414 @@ test('dragging into or within a link does not open it after the DOM selection co
     view.onMouseDown(event);
     view.onClick({ ...event, clientX: 11 });
     assert.deepEqual(calls, [href]);
+});
+
+function textRange(doc, selector) {
+    let found = null;
+    doc.descendants((node, pos) => {
+        if (!found && node.isText && node.text.includes(selector)) {
+            const at = node.text.indexOf(selector);
+            found = [pos + at, pos + at + selector.length];
+        }
+    });
+    assert(found, selector);
+    return found;
+}
+
+test('plain clipboard text preserves indentation, hard breaks, tabs and trailing spaces', () => {
+    const doc = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [
+            schema.text('    - first'),
+            schema.nodes.hard_break.create(),
+            schema.text('    - second'),
+        ]),
+        schema.nodes.paragraph.create(null, [schema.text('\tlead\ttab trail  ')]),
+    ]);
+    const { plainText, markdown } = serializeClipboardSelection(doc, 0, doc.content.size);
+    assert.equal(plainText, '    - first\n    - second\n\n\tlead\ttab trail  ');
+    assert.equal(markdown, serializeMarkdown(doc.cut(0, doc.content.size)));
+    assert(markdown.includes('&#32;&#32;&#32;&#32;- first\\'));
+});
+
+test('plain clipboard text preserves literal entities, backslashes and empty paragraphs', () => {
+    const literal = 'literal &#32; and C:\\path\\ and trailing\\';
+    const doc = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text(literal)]),
+        schema.nodes.paragraph.create(),
+        schema.nodes.paragraph.create(null, [
+            schema.text('one'),
+            schema.nodes.hard_break.create(),
+            schema.nodes.hard_break.create(),
+            schema.text('two'),
+            schema.nodes.hard_break.create(),
+        ]),
+    ]);
+    const plain = serializePlainSelection(doc, 0, doc.content.size);
+    assert.equal(plain, `${literal}\n\n\n\none\n\ntwo\n`);
+});
+
+test('plain clipboard text renders structure readably without Markdown delimiters', () => {
+    const cases = [
+        ['# Title\n\nSome **bold** and *italic* and `code` and [label](https://example.com)', 'Title\n\nSome bold and italic and code and label'],
+        ['```js\nconst  a = 1;\n```', 'const  a = 1;'],
+        ['- one\n- two\n  - nested\n- three', '- one\n- two\n  - nested\n- three'],
+        ['3. three\n4. four', '3. three\n4. four'],
+        ['- [ ] todo\n- [x] done', '- [ ] todo\n- [x] done'],
+        ['| A | B |\n| --- | --- |\n| 1 | 2 |', 'A\tB\n1\t2'],
+        ['---', '---'],
+        ['![Alt](attachment:01900000-0000-7000-8000-000000000001)', 'Alt'],
+        ['[report.pdf](attachment:01900000-0000-7000-8000-000000000001)', 'report.pdf'],
+    ];
+    for (const [source, expected] of cases) {
+        const doc = parseMarkdown(source);
+        assert.equal(serializePlainSelection(doc, 0, doc.content.size), expected, source);
+    }
+});
+
+test('plain clipboard text respects partial selections and original list numbering', () => {
+    const ordered = parseMarkdown('1. one\n2. two\n3. three\n4. four');
+    const [threeFrom] = textRange(ordered, 'three');
+    const itemStart = threeFrom - 2;
+    assert.equal(
+        serializePlainSelection(ordered, itemStart, ordered.content.size),
+        '3. three\n4. four',
+    );
+
+    const tasks = parseMarkdown('- [ ] todo\n- [x] done');
+    const [todoFrom, todoTo] = textRange(tasks, 'todo');
+    assert.equal(serializePlainSelection(tasks, todoFrom, todoTo), 'todo');
+
+    const code = parseMarkdown('```js\nconst a = 1;\nconst b = 2;\n```');
+    const [codeFrom, codeTo] = textRange(code, 'a = 1');
+    assert.equal(serializePlainSelection(code, codeFrom, codeTo), 'a = 1');
+
+    const marked = parseMarkdown('hello **bold** world');
+    const [markFrom, markTo] = textRange(marked, 'old');
+    assert.equal(serializePlainSelection(marked, markFrom, markTo), 'old');
+    assert.equal(serializeClipboardSelection(marked, markFrom, markTo).markdown, '**old**');
+});
+
+test('a partial item keeps no marker when the other included item renders empty', () => {
+    const item = (text) => schema.nodes.list_item.create(
+        null,
+        [schema.nodes.paragraph.create(null, text ? [schema.text(text)] : [])],
+    );
+    const doc = schema.nodes.doc.create(null, [
+        schema.nodes.ordered_list.create(null, [item('one'), item('')]),
+    ]);
+    const itemPositions = [];
+    doc.descendants((node, pos) => {
+        if (node.type.name === 'list_item') itemPositions.push(pos);
+    });
+    const [from] = textRange(doc, 'ne');
+    assert.equal(serializePlainSelection(doc, from, itemPositions[1] + 3), 'ne');
+});
+
+test('html serialization drops a leading item touched only at its boundary', () => {
+    const ordered = parseMarkdown('1. one\n2. two\n3. three');
+    const [, oneTo] = textRange(ordered, 'one');
+    const html = serializeHtmlSelection(ordered, oneTo, ordered.content.size);
+    assert(html.includes('<ol start="2">'), html);
+    assert.equal((html.match(/<li>/g) || []).length, 2);
+    assert(!html.includes('<p style="white-space: pre-wrap"></p>'), html);
+});
+
+test('a selection ending at the next item boundary adds no empty marker', () => {
+    const ordered = parseMarkdown('1. one\n2. two');
+    const [oneFrom] = textRange(ordered, 'one');
+    const [twoFrom] = textRange(ordered, 'two');
+    const from = oneFrom - 2;
+    assert.equal(serializePlainSelection(ordered, from, twoFrom), '1. one');
+    const html = serializeHtmlSelection(ordered, from, twoFrom);
+    assert.equal((html.match(/<li>/g) || []).length, 1);
+    assert(!html.includes('two'), html);
+});
+
+test('a genuinely selected empty list item keeps its marker', () => {
+    const item = (text) => schema.nodes.list_item.create(
+        null,
+        [schema.nodes.paragraph.create(null, text ? [schema.text(text)] : [])],
+    );
+    const doc = schema.nodes.doc.create(null, [
+        schema.nodes.bullet_list.create(null, [item('one'), item(''), item('three')]),
+    ]);
+    assert.equal(serializePlainSelection(doc, 0, doc.content.size), '- one\n-\n- three');
+    const html = serializeHtmlSelection(doc, 0, doc.content.size);
+    assert.equal((html.match(/<li>/g) || []).length, 3);
+});
+
+test('paste routing sends plain text to code destinations and Markdown to prose', () => {
+    const pasteInto = (source, pos, text, isMarkdown, plainText) => {
+        let state = EditorState.create({ doc: parseMarkdown(source) });
+        state = state.apply(state.tr().setSelection(new TextSelection(pos)));
+        makePasteHandler()(text, state, (tr) => { state = state.apply(tr); }, isMarkdown, plainText);
+        return state;
+    };
+    const prose = pasteInto('', 1, '**bold**', true, 'bold');
+    assert.equal(serializeMarkdown(prose.doc), '**bold**');
+
+    const codeBlock = pasteInto('```\ncode\n```', 3, '**x**', true, 'plain **x**');
+    assert.equal(codeBlock.doc.textContent, 'coplain **x**de');
+
+    const inlineCode = pasteInto('`code`', 3, '**x**', true, 'plain **x**');
+    assert.equal(inlineCode.doc.textContent, 'coplain **x**de');
+    assert(inlineCode.doc.firstChild.firstChild.marks.some((mark) => mark.type.name === 'code'));
+
+    const markdownOnly = pasteInto('```\ncode\n```', 1, '**x**', true);
+    assert.equal(markdownOnly.doc.textContent, '**x**code');
+});
+
+test('cut deletes nothing when a required clipboard write fails', () => {
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        editable: () => true,
+        composing: false,
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+        dispatch: () => assert.fail('editor mutated'),
+    });
+    view.onCut({
+        clipboardData: {
+            setData(type) {
+                if (type === 'text/x-soirvu-markdown') throw new Error('refused');
+            },
+        },
+        preventDefault() {},
+        stopPropagation() {},
+    });
+    assert.equal(serializeMarkdown(view.state.doc), 'Before *italic* after');
+});
+
+test('copy dispatches no transaction and changes no document', () => {
+    let dispatched = 0;
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+        dispatch() { dispatched++; },
+    });
+    view.onCopy({
+        clipboardData: { setData() {} },
+        preventDefault() {},
+    });
+    assert.equal(dispatched, 0);
+});
+
+test('copySelectionAsMarkdown copies only the selection and preserves it', async (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const copied = [];
+    let changes = 0;
+    let fail = false;
+    const editor = createEditor(dom, {
+        markdown: 'Before *italic* after',
+        copyText: async (text) => {
+            if (fail) throw new Error('refused');
+            copied.push(text);
+        },
+        onChange: () => { changes++; },
+    });
+    t.after(() => {
+        editor.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+
+    editor.setTextSelection(8, 8);
+    assert.equal(await editor.copySelectionAsMarkdown(), false);
+    assert.deepEqual(copied, []);
+
+    editor.setTextSelection(8, 14);
+    assert.equal(await editor.copySelectionAsMarkdown(), true);
+    assert.deepEqual(copied, ['*italic*']);
+    assert.equal(editor.readText(8, 14), 'italic');
+    assert.equal(editor.getMarkdown(), 'Before *italic* after');
+    assert.equal(changes, 0);
+
+    fail = true;
+    assert.equal(await editor.copySelectionAsMarkdown(), false);
+    assert.deepEqual(copied, ['*italic*']);
+    assert.equal(editor.getMarkdown(), 'Before *italic* after');
+    assert.equal(changes, 0);
+
+    assert.equal(editor.exec('copyAsMarkdown'), false);
+});
+
+test('html clipboard serialization renders structure and marks semantically', () => {
+    const doc = parseMarkdown('# Title\n\nSome **bold** and *italic* and ~~gone~~ and `code` and [label](https://example.com)');
+    assert.equal(
+        serializeHtmlSelection(doc, 0, doc.content.size),
+        '<h1>Title</h1><p style="white-space: pre-wrap">Some <strong>bold</strong> and <em>italic</em> and <del>gone</del> and <code style="white-space: pre-wrap">code</code> and <a href="https://example.com">label</a></p>',
+    );
+
+    const lists = parseMarkdown('- one\n- two\n  - nested\n\n3. three\n4. four\n\n- [ ] todo\n- [x] done');
+    const listsHtml = serializeHtmlSelection(lists, 0, lists.content.size);
+    assert(listsHtml.includes('<ul><li><p'), listsHtml);
+    assert(listsHtml.includes('<ol start="3">'), listsHtml);
+    assert(listsHtml.includes('☐ '), listsHtml);
+    assert(listsHtml.includes('☑ '), listsHtml);
+
+    const table = parseMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |');
+    assert.equal(
+        serializeHtmlSelection(table, 0, table.content.size),
+        '<table><tr><th><p style="white-space: pre-wrap">A</p></th><th><p style="white-space: pre-wrap">B</p></th></tr><tr><td><p style="white-space: pre-wrap">1</p></td><td><p style="white-space: pre-wrap">2</p></td></tr></table>',
+    );
+
+    const quote = parseMarkdown('> quoted\n\n---');
+    assert.equal(
+        serializeHtmlSelection(quote, 0, quote.content.size),
+        '<blockquote><p style="white-space: pre-wrap">quoted</p></blockquote><hr>',
+    );
+});
+
+test('html clipboard serialization escapes text and attributes and applies the link policy', () => {
+    const hostile = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [
+            schema.text('<script>alert("x")</script> & <b>', [schema.marks.link.create({ href: 'javascript:alert(1)' })]),
+        ]),
+        schema.nodes.paragraph.create(null, [
+            schema.text('quoted', [schema.marks.link.create({ href: 'https://example.com/?a="b"&c=<d>' })]),
+        ]),
+    ]);
+    const html = serializeHtmlSelection(hostile, 0, hostile.content.size);
+    assert(html.includes('&lt;script&gt;'), html);
+    assert(!html.includes('<script>'), html);
+    assert(!html.includes('javascript:'), html);
+    assert(html.includes('href="https://example.com/?a=&quot;b&quot;&amp;c=&lt;d&gt;"'), html);
+
+    const entry = parseMarkdown('[label](entry:01900000-0000-7000-8000-000000000001)');
+    const entryHtml = serializeHtmlSelection(entry, 0, entry.content.size);
+    assert(!entryHtml.includes('<a '), entryHtml);
+    assert(!entryHtml.includes('entry:'), entryHtml);
+    assert(entryHtml.includes('label'), entryHtml);
+});
+
+test('html clipboard serialization escapes code and keeps internal destinations as labels', () => {
+    const code = parseMarkdown('```js\n<div>&amp;</div>\n```');
+    assert.equal(
+        serializeHtmlSelection(code, 0, code.content.size),
+        '<pre style="white-space: pre-wrap"><code>&lt;div&gt;&amp;amp;&lt;/div&gt;</code></pre>',
+    );
+
+    for (const source of [
+        '![Alt](attachment:01900000-0000-7000-8000-000000000001)',
+        '[report.pdf](attachment:01900000-0000-7000-8000-000000000001)',
+    ]) {
+        const doc = parseMarkdown(source);
+        const html = serializeHtmlSelection(doc, 0, doc.content.size);
+        assert(!html.includes('attachment:'), html);
+        assert(!html.includes('<img'), html);
+    }
+});
+
+test('copy writes html alongside plain text and markdown', () => {
+    const flavors = new Map();
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+    });
+    view.onCopy({
+        clipboardData: { setData: (type, value) => flavors.set(type, value) },
+        preventDefault() {},
+    });
+    assert.equal(flavors.get('text/plain'), 'italic');
+    assert.equal(flavors.get('text/x-soirvu-markdown'), '*italic*');
+    assert.equal(flavors.get('text/html'), '<p style="white-space: pre-wrap"><em>italic</em></p>');
+});
+
+test('a failed copy still claims the event so the browser cannot export the editor DOM', () => {
+    let prevented = 0;
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+    });
+    view.onCopy({
+        clipboardData: {
+            setData() { throw new Error('refused'); },
+        },
+        preventDefault() { prevented++; },
+    });
+    assert.equal(prevented, 1);
+});
+
+test('plain text keeps markers and numbering in multi-item selections', () => {
+    const ordered = parseMarkdown('1. one\n2. two\n3. three\n4. four');
+    const [from] = textRange(ordered, 'wo');
+    const [, to] = textRange(ordered, 'th');
+    assert.equal(serializePlainSelection(ordered, from, to), '2. wo\n3. th');
+
+    const bullets = parseMarkdown('- one\n- two\n- three');
+    const [bulletFrom] = textRange(bullets, 'ne');
+    const [, bulletTo] = textRange(bullets, 'th');
+    assert.equal(serializePlainSelection(bullets, bulletFrom, bulletTo), '- ne\n- two\n- th');
+});
+
+test('html ordered lists number from the first included item', () => {
+    const ordered = parseMarkdown('1. one\n2. two\n3. three\n4. four');
+    const [threeFrom] = textRange(ordered, 'three');
+    const html = serializeHtmlSelection(ordered, threeFrom - 2, ordered.content.size);
+    assert(html.includes('<ol start="3">'), html);
+    assert(html.includes('<li><p style="white-space: pre-wrap">three</p></li>'), html);
+});
+
+test('copySelectionAsMarkdown handles attachment and image node selections', async (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const copied = [];
+    const editor = createEditor(dom, {
+        markdown: '[report.pdf](attachment:01900000-0000-7000-8000-000000000001)\n\n![Alt](attachment:01900000-0000-7000-8000-000000000001)',
+        copyText: async (text) => { copied.push(text); },
+    });
+    t.after(() => {
+        editor.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+
+    const attachmentEl = dom.querySelector('div.attachment');
+    assert(attachmentEl, 'attachment rendered');
+    attachmentEl.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }));
+    assert.equal(await editor.copySelectionAsMarkdown(), true);
+
+    const imageEl = dom.querySelector('img');
+    assert(imageEl, 'image rendered');
+    imageEl.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }));
+    assert.equal(await editor.copySelectionAsMarkdown(), true);
+
+    assert.deepEqual(copied, [
+        '[report.pdf](attachment:01900000-0000-7000-8000-000000000001)',
+        '![Alt](attachment:01900000-0000-7000-8000-000000000001)',
+    ]);
+});
+
+test('an html write failure does not block cut', () => {
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        editable: () => true,
+        composing: false,
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+        dispatch(tr) { this.state = this.state.apply(tr); },
+    });
+    view.onCut({
+        clipboardData: {
+            setData(type) {
+                if (type === 'text/html') throw new Error('refused');
+            },
+        },
+        preventDefault() {},
+        stopPropagation() {},
+    });
+    assert.equal(serializeMarkdown(view.state.doc), 'Before  after');
 });

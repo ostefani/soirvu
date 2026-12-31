@@ -3,6 +3,7 @@
 <script>
     import {
         TOOLBAR_CODE_BLOCK,
+        TOOLBAR_COPY_MARKDOWN,
         TOOLBAR_FORMAT_COMMANDS,
         TOOLBAR_LIST_COMMANDS,
         TOOLBAR_TABLE_COMMANDS,
@@ -10,7 +11,7 @@
         TOOLBAR_TYPE_COMMANDS,
     } from './commands.js';
 
-    let { selection, disabled = false, onCommand = null, onAttach = null, onLinkEntry = null } = $props();
+    let { selection, disabled = false, onCommand = null, onAttach = null, onLinkEntry = null, onCopyAsMarkdown = null } = $props();
 
     function run(name, arg) {
         if (arg === undefined) onCommand?.(name);
@@ -83,6 +84,11 @@
         onmousedown={keepFocus}
         onclick={() => run(TOOLBAR_CODE_BLOCK.id)}
         title={TOOLBAR_CODE_BLOCK.title}>{TOOLBAR_CODE_BLOCK.text}</button>
+    <button
+        type="button"
+        onmousedown={keepFocus}
+        onclick={() => onCopyAsMarkdown?.()}
+        title={TOOLBAR_COPY_MARKDOWN.title}>{TOOLBAR_COPY_MARKDOWN.text}</button>
     {#if onAttach}
         <span class="tb-sep"></span>
         <button type="button" onmousedown={keepFocus} onclick={() => onAttach()}

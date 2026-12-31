@@ -28,7 +28,7 @@ import { deleteToLineStart, insertTextIn } from "./commands.js";
 import { inlineSlice } from "./transform.js";
 import { caretScrollDelta } from "./scroll.js";
 import { tokenize } from "./highlight.js";
-import { serializeMarkdown } from "./markdown.js";
+import { serializeClipboardSelection, serializeHtmlSelection } from "./clipboard-selection.js";
 import { completeMarkdownLink, isMacLineDelete } from "./rules.js";
 import { classifyHref } from "../lib/entry-target.js";
 import { copyText } from "../lib/clipboard.js";
@@ -913,10 +913,28 @@ export class EditorView {
             selection.anchor === selection.head) return;
         const from = Math.min(selection.anchor, selection.head);
         const to = Math.max(selection.anchor, selection.head);
-        const markdown = serializeMarkdown(this.state.doc.cut(from, to));
-        e.clipboardData.setData("text/plain", markdown);
-        e.clipboardData.setData(MARKDOWN_CLIPBOARD_TYPE, markdown);
+        // Claim the event before serializing: if anything below
+        // fails, the browser must not fall back to exporting the
+        // rendered editor DOM as the clipboard content.
         e.preventDefault();
+        // Prepare both representations before writing anything,
+        // and write synchronously inside the native event: a
+        // serialization or required-write failure returns no
+        // range, so Cut deletes nothing.
+        let clipboard;
+        try {
+            clipboard = serializeClipboardSelection(this.state.doc, from, to);
+            e.clipboardData.setData("text/plain", clipboard.plainText);
+            e.clipboardData.setData(MARKDOWN_CLIPBOARD_TYPE, clipboard.markdown);
+        } catch {
+            return;
+        }
+        try {
+            e.clipboardData.setData("text/html", serializeHtmlSelection(this.state.doc, from, to));
+        } catch {
+            // HTML is an optional representation; its failure
+            // must not block Copy or Cut on the required formats.
+        }
         return { from, to };
     }
 
@@ -950,10 +968,22 @@ export class EditorView {
             return;
         }
         const markdown = e.clipboardData?.getData(MARKDOWN_CLIPBOARD_TYPE);
-        const text = markdown || e.clipboardData?.getData("text/plain");
+        const plainText = e.clipboardData?.getData("text/plain");
+        // getData() returns "" for a missing format in browsers;
+        // types, when present, distinguishes absent from empty.
+        const hasPlainText = e.clipboardData?.types
+            ? Array.from(e.clipboardData.types).includes("text/plain")
+            : plainText != null;
+        const text = markdown || plainText;
         if (text != null && this.onPasteText) {
             this.onSelectionChange();
-            this.onPasteText(text, this.state, (tr) => this.dispatch(tr), Boolean(markdown));
+            this.onPasteText(
+                text,
+                this.state,
+                (tr) => this.dispatch(tr),
+                Boolean(markdown),
+                hasPlainText ? plainText : undefined,
+            );
         }
     }
 
