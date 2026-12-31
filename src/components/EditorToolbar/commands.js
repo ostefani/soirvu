@@ -37,6 +37,8 @@ export const TOOLBAR_TABLE_COMMANDS = [
 
 export const TOOLBAR_CODE_BLOCK = { id: 'codeBlock', text: '{ }', title: 'Code block' };
 
+export const TOOLBAR_COPY_MARKDOWN = { id: 'copyAsMarkdown', text: 'Copy MD', title: 'Copy selection as Markdown' };
+
 function selectedFlag(name) {
     return (selection) => !!selection?.[name];
 }
