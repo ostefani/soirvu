@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
-import { copyText } from '../clipboard.js';
+import { copyFlavors, copyText } from '../clipboard.js';
 
 function mountClipboard(t, execResult, backward = false) {
     const window = new Window();
@@ -39,6 +39,58 @@ function mountClipboard(t, execResult, backward = false) {
     });
     return { button, selection, command: () => command };
 }
+
+test('copyFlavors writes every flavor through one claimed copy event', async (t) => {
+    mountClipboard(t, true);
+    const flavors = new Map();
+    Object.defineProperty(document, 'execCommand', {
+        configurable: true,
+        value: () => {
+            const event = new document.defaultView.Event('copy', { cancelable: true });
+            event.clipboardData = { setData: (type, value) => flavors.set(type, value) };
+            document.dispatchEvent(event);
+            return true;
+        },
+    });
+    copyFlavors({ 'text/plain': 'md', 'text/x-soirvu-markdown': 'md' });
+    assert.deepEqual([...flavors.entries()].sort(), [
+        ['text/plain', 'md'],
+        ['text/x-soirvu-markdown', 'md'],
+    ]);
+});
+
+test('copyFlavors rethrows a failure raised inside the copy listener', async (t) => {
+    mountClipboard(t, true);
+    Object.defineProperty(document, 'execCommand', {
+        configurable: true,
+        value: () => {
+            const event = new document.defaultView.Event('copy', { cancelable: true });
+            event.clipboardData = { setData: () => { throw new Error('refused inside listener'); } };
+            document.dispatchEvent(event);
+            return true;
+        },
+    });
+    assert.throws(() => copyFlavors({ 'text/plain': 'md' }), /refused inside listener/);
+});
+
+test('copyFlavors honours a false execCommand result even when flavors were written', async (t) => {
+    mountClipboard(t, true);
+    Object.defineProperty(document, 'execCommand', {
+        configurable: true,
+        value: () => {
+            const event = new document.defaultView.Event('copy', { cancelable: true });
+            event.clipboardData = { setData: () => {} };
+            document.dispatchEvent(event);
+            return false;
+        },
+    });
+    assert.throws(() => copyFlavors({ 'text/plain': 'md' }), /copy refused/);
+});
+
+test('copyFlavors throws when no copy event is written', async (t) => {
+    mountClipboard(t, false);
+    assert.throws(() => copyFlavors({ 'text/plain': 'md' }), /copy refused/);
+});
 
 test('the textarea fallback restores focus and selection after copying', async (t) => {
     const { button, selection, command } = mountClipboard(t, true);

@@ -10,7 +10,7 @@ import { applyInputRules, inputRulesPlugin, keymapPlugin, undoInputRule } from '
 import { insertTextIn } from '../commands.js';
 import { EditorView } from '../view.js';
 import { CopyButtonController } from '../copy-button.js';
-import { serializeClipboardSelection, serializeHtmlSelection, serializePlainSelection } from '../clipboard-selection.js';
+import { MARKDOWN_CLIPBOARD_TYPE, selectionMarkdown, serializeClipboardSelection, serializeHtmlSelection, serializePlainSelection } from '../clipboard-selection.js';
 import { schema } from '../schema.js';
 
 function stubController(host, copied) {
@@ -1047,7 +1047,7 @@ test('copy dispatches no transaction and changes no document', () => {
     assert.equal(dispatched, 0);
 });
 
-test('copySelectionAsMarkdown copies only the selection and preserves it', async (t) => {
+test('copyAsMarkdown copies the selection, or the whole document when empty', async (t) => {
     const window = new Window();
     const keys = ['document', 'Node', 'NodeFilter'];
     const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -1059,9 +1059,9 @@ test('copySelectionAsMarkdown copies only the selection and preserves it', async
     let fail = false;
     const editor = createEditor(dom, {
         markdown: 'Before *italic* after',
-        copyText: async (text) => {
+        copyFlavors: (flavors) => {
             if (fail) throw new Error('refused');
-            copied.push(text);
+            copied.push(flavors);
         },
         onChange: () => { changes++; },
     });
@@ -1075,19 +1075,28 @@ test('copySelectionAsMarkdown copies only the selection and preserves it', async
     });
 
     editor.setTextSelection(8, 8);
-    assert.equal(await editor.copySelectionAsMarkdown(), false);
-    assert.deepEqual(copied, []);
+    assert.equal(await editor.copyAsMarkdown(), 'document');
+    assert.deepEqual(copied, [{
+        'text/plain': 'Before *italic* after',
+        [MARKDOWN_CLIPBOARD_TYPE]: 'Before *italic* after',
+    }]);
 
     editor.setTextSelection(8, 14);
-    assert.equal(await editor.copySelectionAsMarkdown(), true);
-    assert.deepEqual(copied, ['*italic*']);
+    assert.equal(await editor.copyAsMarkdown(), 'selection');
+    assert.deepEqual(copied, [
+        {
+            'text/plain': 'Before *italic* after',
+            [MARKDOWN_CLIPBOARD_TYPE]: 'Before *italic* after',
+        },
+        { 'text/plain': '*italic*', [MARKDOWN_CLIPBOARD_TYPE]: '*italic*' },
+    ]);
     assert.equal(editor.readText(8, 14), 'italic');
     assert.equal(editor.getMarkdown(), 'Before *italic* after');
     assert.equal(changes, 0);
 
     fail = true;
-    assert.equal(await editor.copySelectionAsMarkdown(), false);
-    assert.deepEqual(copied, ['*italic*']);
+    assert.equal(await editor.copyAsMarkdown(), false);
+    assert.equal(copied.length, 2);
     assert.equal(editor.getMarkdown(), 'Before *italic* after');
     assert.equal(changes, 0);
 
@@ -1173,7 +1182,7 @@ test('copy writes html alongside plain text and markdown', () => {
     });
     assert.equal(flavors.get('text/plain'), 'italic');
     assert.equal(flavors.get('text/x-soirvu-markdown'), '*italic*');
-    assert.equal(flavors.get('text/html'), '<p style="white-space: pre-wrap"><em>italic</em></p>');
+    assert.equal(flavors.get('text/html'), '<span style="white-space: pre-wrap"><em>italic</em></span>');
 });
 
 test('a failed copy still claims the event so the browser cannot export the editor DOM', () => {
@@ -1211,7 +1220,7 @@ test('html ordered lists number from the first included item', () => {
     assert(html.includes('<li><p style="white-space: pre-wrap">three</p></li>'), html);
 });
 
-test('copySelectionAsMarkdown handles attachment and image node selections', async (t) => {
+test('copyAsMarkdown handles attachment and image node selections', async (t) => {
     const window = new Window();
     const keys = ['document', 'Node', 'NodeFilter'];
     const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -1221,7 +1230,7 @@ test('copySelectionAsMarkdown handles attachment and image node selections', asy
     const copied = [];
     const editor = createEditor(dom, {
         markdown: '[report.pdf](attachment:01900000-0000-7000-8000-000000000001)\n\n![Alt](attachment:01900000-0000-7000-8000-000000000001)',
-        copyText: async (text) => { copied.push(text); },
+        copyFlavors: (flavors) => { copied.push(flavors['text/plain']); },
     });
     t.after(() => {
         editor.destroy();
@@ -1235,17 +1244,458 @@ test('copySelectionAsMarkdown handles attachment and image node selections', asy
     const attachmentEl = dom.querySelector('div.attachment');
     assert(attachmentEl, 'attachment rendered');
     attachmentEl.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }));
-    assert.equal(await editor.copySelectionAsMarkdown(), true);
+    assert.equal(await editor.copyAsMarkdown(), 'selection');
 
     const imageEl = dom.querySelector('img');
     assert(imageEl, 'image rendered');
     imageEl.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }));
-    assert.equal(await editor.copySelectionAsMarkdown(), true);
+    assert.equal(await editor.copyAsMarkdown(), 'selection');
 
     assert.deepEqual(copied, [
         '[report.pdf](attachment:01900000-0000-7000-8000-000000000001)',
         '![Alt](attachment:01900000-0000-7000-8000-000000000001)',
     ]);
+});
+
+test('html fragments inside one textblock carry no block wrapper', () => {
+    const list = parseMarkdown('- one\n- two');
+    const [listFrom, listTo] = textRange(list, 'wo');
+    assert.equal(serializeHtmlSelection(list, listFrom, listTo), '<span style="white-space: pre-wrap">wo</span>');
+
+    const heading = parseMarkdown('# Title words');
+    const [headFrom, headTo] = textRange(heading, 'Title');
+    assert.equal(serializeHtmlSelection(heading, headFrom, headTo), '<span style="white-space: pre-wrap">Title</span>');
+
+    const code = parseMarkdown('```js\nconst a = 1;\nconst b = 2;\n```');
+    const [codeFrom, codeTo] = textRange(code, 'a = 1');
+    assert.equal(serializeHtmlSelection(code, codeFrom, codeTo), '<code style="white-space: pre-wrap">a = 1</code>');
+
+    const para = parseMarkdown('Before *italic* after');
+    assert.equal(
+        serializeHtmlSelection(para, 1, para.content.size - 1),
+        '<p style="white-space: pre-wrap">Before <em>italic</em> after</p>',
+    );
+    assert.equal(
+        serializeHtmlSelection(code, 0, code.content.size),
+        '<pre style="white-space: pre-wrap"><code>const a = 1;\nconst b = 2;</code></pre>',
+    );
+});
+
+test('html inline code keeps its link and other marks', () => {
+    const linked = parseMarkdown('[`code`](https://example.com)');
+    assert.equal(
+        serializeHtmlSelection(linked, 0, linked.content.size),
+        '<p style="white-space: pre-wrap"><a href="https://example.com"><code style="white-space: pre-wrap">code</code></a></p>',
+    );
+    const marked = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [
+            schema.text('x', [schema.marks.code.create(), schema.marks.em.create(), schema.marks.strong.create()]),
+        ]),
+    ]);
+    assert.equal(
+        serializeHtmlSelection(marked, 0, marked.content.size),
+        '<p style="white-space: pre-wrap"><strong><em><code style="white-space: pre-wrap">x</code></em></strong></p>',
+    );
+});
+
+test('clipboard markdown keeps the source list numbering like plain text', () => {
+    const ordered = parseMarkdown('1. one\n2. two\n3. three\n4. four');
+    const [threeFrom] = textRange(ordered, 'three');
+    const clipboard = serializeClipboardSelection(ordered, threeFrom - 2, ordered.content.size);
+    assert.equal(clipboard.plainText, '3. three\n4. four');
+    assert.equal(clipboard.markdown, '3. three\n4. four');
+
+    const quote = parseMarkdown('> 1. one\n> 2. two\n> 3. three\n> 4. four');
+    const [quoteFrom] = textRange(quote, 'three');
+    assert.equal(
+        serializeClipboardSelection(quote, quoteFrom - 2, quote.content.size).markdown,
+        '> 3. three\n> 4. four',
+    );
+});
+
+test('Copy as Markdown keeps source numbering and returns false instead of rejecting', async (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const copied = [];
+    const editor = createEditor(dom, {
+        markdown: '1. one\n2. two\n3. three\n4. four',
+        copyFlavors: (flavors) => { copied.push(flavors); },
+    });
+    t.after(() => {
+        editor.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+    const doc = parseMarkdown('1. one\n2. two\n3. three\n4. four');
+    const [threeFrom] = textRange(doc, 'three');
+    editor.setTextSelection(threeFrom - 2, doc.content.size);
+    assert.equal(await editor.copyAsMarkdown(), 'selection');
+    assert.deepEqual(copied, [{
+        'text/plain': '3. three\n4. four',
+        [MARKDOWN_CLIPBOARD_TYPE]: '3. three\n4. four',
+    }]);
+});
+
+test('markdown drops list items touched only at a selection boundary', () => {
+    const doc = parseMarkdown('1. one\n2. two\n3. three');
+    const [, oneTo] = textRange(doc, 'one');
+    const [twoFrom, twoTo] = textRange(doc, 'two');
+    const [threeFrom] = textRange(doc, 'three');
+    assert.equal(selectionMarkdown(doc, oneTo, twoTo), '2. two');
+    assert.equal(selectionMarkdown(doc, twoFrom - 2, threeFrom), '2. two');
+
+    const bullets = parseMarkdown('- one\n- two\n- three');
+    const [, bulletOneTo] = textRange(bullets, 'one');
+    const [, bulletTwoTo] = textRange(bullets, 'two');
+    assert.equal(selectionMarkdown(bullets, bulletOneTo, bulletTwoTo), '* two');
+});
+
+test('markdown drops a list the selection only reaches at its boundary', () => {
+    const into = parseMarkdown('Before\n\n1. one\n2. two');
+    const [oneFrom] = textRange(into, 'one');
+    assert.equal(selectionMarkdown(into, 1, oneFrom), 'Before');
+    assert.equal(selectionMarkdown(into, 1, oneFrom - 2), 'Before');
+
+    const outOf = parseMarkdown('1. one\n2. two\n\nAfter');
+    const [, twoTo] = textRange(outOf, 'two');
+    const [, afterTo] = textRange(outOf, 'After');
+    assert.equal(selectionMarkdown(outOf, twoTo, afterTo), 'After');
+
+    const nested = parseMarkdown('Before\n\n- outer\n  1. one\n  2. two');
+    const [nestedOneFrom] = textRange(nested, 'one');
+    assert.equal(selectionMarkdown(nested, 1, nestedOneFrom), 'Before\n\n* outer');
+
+    const nestedOut = parseMarkdown('- outer\n  1. one\n  2. two\n\nAfter');
+    const [, outerTo] = textRange(nestedOut, 'outer');
+    const [, nestedAfterTo] = textRange(nestedOut, 'After');
+    const nestedOutMarkdown = selectionMarkdown(nestedOut, outerTo, nestedAfterTo);
+    assert(nestedOutMarkdown.includes('1. one'), nestedOutMarkdown);
+    assert(nestedOutMarkdown.includes('2. two'), nestedOutMarkdown);
+    assert(nestedOutMarkdown.endsWith('After'), nestedOutMarkdown);
+});
+
+test('blockquote and table boundaries contribute nothing in any format', () => {
+    const quote = parseMarkdown('Before\n\n> quoted\n\nAfter');
+    const [quotedFrom, quotedTo] = textRange(quote, 'quoted');
+    const [, afterTo] = textRange(quote, 'After');
+    for (const [from, to, expected] of [
+        [1, quotedFrom, 'Before'],
+        [quotedTo, afterTo, 'After'],
+    ]) {
+        assert.equal(selectionMarkdown(quote, from, to), expected);
+        assert.equal(serializePlainSelection(quote, from, to), expected);
+        assert.equal(serializeHtmlSelection(quote, from, to), `<p style="white-space: pre-wrap">${expected}</p>`);
+    }
+
+    const table = parseMarkdown('Before\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nAfter');
+    const [aFrom] = textRange(table, 'A');
+    const [, twoTo] = textRange(table, '2');
+    const [, tableAfterTo] = textRange(table, 'After');
+    for (const [from, to, expected] of [
+        [1, aFrom, 'Before'],
+        [twoTo, tableAfterTo, 'After'],
+    ]) {
+        assert.equal(selectionMarkdown(table, from, to), expected);
+        assert.equal(serializePlainSelection(table, from, to), expected);
+        assert.equal(serializeHtmlSelection(table, from, to), `<p style="white-space: pre-wrap">${expected}</p>`);
+    }
+});
+
+test('empty first and last table cells touched at their caret contribute nothing', () => {
+    const emptyCellCaret = (doc, cellIndex) => {
+        let seen = -1;
+        let caret = null;
+        doc.descendants((node, pos) => {
+            if (node.type.name === 'table_cell') {
+                seen++;
+                if (seen === cellIndex) caret = pos + 2;
+            }
+        });
+        return caret;
+    };
+
+    const first = parseMarkdown('Before\n\n|  | B |\n| --- | --- |\n| 1 | 2 |\n\nAfter');
+    const firstCaret = emptyCellCaret(first, 0);
+    assert.equal(selectionMarkdown(first, 1, firstCaret), 'Before');
+    assert.equal(serializePlainSelection(first, 1, firstCaret), 'Before');
+    assert.equal(serializeHtmlSelection(first, 1, firstCaret), '<p style="white-space: pre-wrap">Before</p>');
+
+    const last = parseMarkdown('Before\n\n| A | B |\n| --- | --- |\n| 1 |  |\n\nAfter');
+    const lastCaret = emptyCellCaret(last, 3);
+    const [, afterTo] = textRange(last, 'After');
+    assert.equal(selectionMarkdown(last, lastCaret, afterTo), 'After');
+    assert.equal(serializePlainSelection(last, lastCaret, afterTo), 'After');
+    assert.equal(serializeHtmlSelection(last, lastCaret, afterTo), '<p style="white-space: pre-wrap">After</p>');
+});
+
+test('html table rendering pads uneven rows instead of throwing', () => {
+    const cell = (text, header = false) => schema.nodes.table_cell.create(
+        { header },
+        [schema.nodes.paragraph.create(null, text ? [schema.text(text)] : [])],
+    );
+    const row = (cells) => schema.nodes.table_row.create(null, cells);
+    const doc = schema.nodes.doc.create(null, [
+        schema.nodes.table.create(null, [
+            row([cell('A', true), cell('B', true), cell('C', true)]),
+            row([cell('1'), cell('2')]),
+        ]),
+    ]);
+    const html = serializeHtmlSelection(doc, 0, doc.content.size);
+    assert(html.endsWith('<td></td></tr></table>'), html);
+});
+
+test('a table row touched only at its boundary adds no empty row', () => {
+    const doc = parseMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |');
+    const [oneFrom] = textRange(doc, '1');
+    const [threeFrom] = textRange(doc, '3');
+    assert.equal(serializePlainSelection(doc, oneFrom, threeFrom), '1\t2');
+    assert.equal(selectionMarkdown(doc, oneFrom, threeFrom), '| 1 | 2 |\n| --- | --- |\n');
+    assert.equal(
+        serializeHtmlSelection(doc, oneFrom, threeFrom),
+        '<table><tr><td><p style="white-space: pre-wrap">1</p></td><td><p style="white-space: pre-wrap">2</p></td></tr></table>',
+    );
+
+    const [, twoTo] = textRange(doc, '2');
+    const [, fourTo] = textRange(doc, '4');
+    assert.equal(serializePlainSelection(doc, twoTo, fourTo), '3\t4');
+    assert.equal(selectionMarkdown(doc, twoTo, fourTo), '| 3 | 4 |\n| --- | --- |\n');
+});
+
+test('copyAsMarkdown on an empty entry copies nothing', async (t) => {
+    const window = new Window();
+    const keys = ['document', 'Node', 'NodeFilter'];
+    const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    for (const key of keys) globalThis[key] = window[key];
+    const dom = document.createElement('div');
+    document.body.append(dom);
+    const copied = [];
+    const editor = createEditor(dom, {
+        markdown: '',
+        copyFlavors: (flavors) => { copied.push(flavors); },
+    });
+    t.after(() => {
+        editor.destroy();
+        window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    });
+    assert.equal(await editor.copyAsMarkdown(), 'empty');
+    assert.deepEqual(copied, []);
+});
+
+test('markdown of text inside one list item or cell carries no wrapper', () => {
+    const list = parseMarkdown('- one\n- two');
+    assert.equal(selectionMarkdown(list, ...textRange(list, 'wo')), 'wo');
+    assert.equal(selectionMarkdown(list, ...textRange(list, 'two')), 'two');
+
+    const table = parseMarkdown('| A | B |\n| --- | --- |\n| one | 2 |');
+    assert.equal(selectionMarkdown(table, ...textRange(table, 'one')), 'one');
+    assert.equal(selectionMarkdown(table, ...textRange(table, 'ne')), 'ne');
+
+    const quote = parseMarkdown('> quoted text');
+    assert.equal(selectionMarkdown(quote, ...textRange(quote, 'qu')), 'qu');
+
+    const heading = parseMarkdown('# Title words');
+    assert.equal(selectionMarkdown(heading, ...textRange(heading, 'Ti')), 'Ti');
+    assert.equal(selectionMarkdown(heading, 1, heading.content.size - 1), '# Title words');
+
+    const code = parseMarkdown('```js\nconst a = 1;\n```');
+    assert.equal(selectionMarkdown(code, ...textRange(code, 'a = 1')), '```js\na = 1\n```');
+});
+
+test('copyAsMarkdown copies a structured entry with no text', async (t) => {
+    for (const markdown of ['#', '```\n```']) {
+        const window = new Window();
+        const keys = ['document', 'Node', 'NodeFilter'];
+        const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+        for (const key of keys) globalThis[key] = window[key];
+        const dom = document.createElement('div');
+        document.body.append(dom);
+        const copied = [];
+        const editor = createEditor(dom, {
+            markdown,
+            copyFlavors: (flavors) => { copied.push(flavors); },
+        });
+        assert.equal(await editor.copyAsMarkdown(), 'document', markdown);
+        assert.equal(copied.length, 1, markdown);
+        assert.equal(copied[0]['text/plain'], serializeMarkdown(parseMarkdown(markdown)));
+        editor.destroy();
+        await window.close();
+        keys.forEach((key, index) => {
+            if (previous[index]) Object.defineProperty(globalThis, key, previous[index]);
+            else delete globalThis[key];
+        });
+    }
+});
+
+test('a header row touched only at its boundary is not retained', () => {
+    const doc = parseMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |');
+    const [, bTo] = textRange(doc, 'B');
+    const [, twoTo] = textRange(doc, '2');
+    assert.equal(selectionMarkdown(doc, bTo, twoTo), '| 1 | 2 |\n| --- | --- |\n');
+    assert.equal(serializePlainSelection(doc, bTo, twoTo), '1\t2');
+});
+
+test('multi-row table selections keep column alignment in every format', () => {
+    const doc = parseMarkdown('| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |');
+    const [bFrom] = textRange(doc, 'B');
+    const [, fiveTo] = textRange(doc, '5');
+    assert.equal(selectionMarkdown(doc, bFrom, fiveTo), '|  | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 |  |\n');
+    assert.equal(serializePlainSelection(doc, bFrom, fiveTo), '\tB\tC\n1\t2\t3\n4\t5\t');
+    assert.equal(
+        serializeHtmlSelection(doc, bFrom, fiveTo),
+        '<table><tr><th></th><th><p style="white-space: pre-wrap">B</p></th><th><p style="white-space: pre-wrap">C</p></th></tr><tr><td><p style="white-space: pre-wrap">1</p></td><td><p style="white-space: pre-wrap">2</p></td><td><p style="white-space: pre-wrap">3</p></td></tr><tr><td><p style="white-space: pre-wrap">4</p></td><td><p style="white-space: pre-wrap">5</p></td><td></td></tr></table>',
+    );
+
+    const [aFrom] = textRange(doc, 'A');
+    const [, twoTo] = textRange(doc, '2');
+    assert.equal(selectionMarkdown(doc, aFrom, twoTo), '| A | B | C |\n| --- | --- | --- |\n| 1 | 2 |  |\n');
+    assert.equal(serializePlainSelection(doc, aFrom, twoTo), 'A\tB\tC\n1\t2\t');
+    assert(serializeHtmlSelection(doc, aFrom, twoTo).endsWith('<td></td></tr></table>'));
+});
+
+test('intentionally selected empty table cells and rows stay intact', () => {
+    const doc = parseMarkdown('Before\n\n| A | B |\n| --- | --- |\n|  |  |\n| 1 | 2 |\n\nAfter');
+    const [, afterTo] = textRange(doc, 'After');
+    assert.equal(
+        selectionMarkdown(doc, 1, afterTo),
+        'Before\n\n| A | B |\n| --- | --- |\n|  |  |\n| 1 | 2 |\n\nAfter',
+    );
+    assert.equal(serializePlainSelection(doc, 1, afterTo), 'Before\n\nA\tB\n\t\n1\t2\n\nAfter');
+    assert(serializeHtmlSelection(doc, 1, afterTo).includes('<td><p style="white-space: pre-wrap"></p></td>'));
+});
+
+test('markdown keeps empty table cells in partially selected rows', () => {
+    const doc = parseMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |');
+    const [bFrom] = textRange(doc, 'B');
+    const markdown = selectionMarkdown(doc, bFrom - 1, doc.content.size);
+    assert.equal(markdown, '|  | B |\n| --- | --- |\n| 1 | 2 |\n');
+    const cells = [];
+    parseMarkdown(markdown).descendants((node) => {
+        if (node.type.name === 'table_cell') cells.push(node.textContent);
+    });
+    assert.deepEqual(cells, ['', 'B', '1', '2']);
+});
+
+test('markdown restores the leading paragraph of an item cut inside its nested list', () => {
+    const doc = parseMarkdown('- outer\n  1. one\n  2. two');
+    const [oneFrom] = textRange(doc, 'one');
+    assert.equal(
+        selectionMarkdown(doc, oneFrom, doc.content.size),
+        '* &#0008203;\n  1. one\n  2. two',
+    );
+});
+
+test('a nested ordered list starting above 1 survives a markdown round trip', () => {
+    const doc = parseMarkdown('- outer\n  1. one\n  2. two\n  3. three');
+    const [twoFrom] = textRange(doc, 'two');
+    const markdown = selectionMarkdown(doc, twoFrom, doc.content.size);
+    assert.equal(markdown, '* &#0008203;\n\n  2. two\n  3. three');
+    const reparsed = parseMarkdown(markdown);
+    const lists = [];
+    reparsed.descendants((node) => {
+        if (node.type.name === 'ordered_list') lists.push(node);
+    });
+    assert.equal(lists.length, 1);
+    assert.equal(lists[0].attrs.order, 2);
+    assert.deepEqual(
+        lists[0].content.content.map((item) => item.textContent),
+        ['two', 'three'],
+    );
+    assert.equal(serializeMarkdown(reparsed), markdown);
+});
+
+test('full selection keeps nested list numbering', () => {
+    const doc = parseMarkdown('5. a\n   1. b\n6. c');
+    assert.equal(selectionMarkdown(doc, 0, doc.content.size), serializeMarkdown(doc));
+});
+
+test('a multi-line code fragment keeps its line breaks in html', () => {
+    const code = parseMarkdown('```js\nconst a = 1;\nconst b = 2;\n```');
+    const [from] = textRange(code, 'const a');
+    const [, to] = textRange(code, 'b = 2');
+    assert.equal(
+        serializeHtmlSelection(code, from, to),
+        '<pre style="white-space: pre-wrap"><code>const a = 1;\nconst b = 2</code></pre>',
+    );
+});
+
+test('a required clipboard write failure calls the failure notice without logging content', () => {
+    let failures = 0;
+    const view = Object.assign(Object.create(EditorView.prototype), {
+        state: EditorState.create({ doc: parseMarkdown('Before *italic* after') }),
+        readDOMSelection: () => ({ anchor: 8, head: 14 }),
+        onClipboardFailure: () => { failures++; },
+    });
+    view.onCopy({
+        clipboardData: { setData() { throw new Error('refused'); } },
+        preventDefault() {},
+    });
+    assert.equal(failures, 1);
+
+    view.onCopy({
+        clipboardData: {
+            setData(type) {
+                if (type === 'text/html') throw new Error('refused');
+            },
+        },
+        preventDefault() {},
+    });
+    assert.equal(failures, 1, 'optional html failure stays silent');
+});
+
+test('the code copy button is disabled while composing and re-enabled on compositionend', async (t) => {
+    const copied = [];
+    const { view, dom } = mountCopyView(t, '```\ncode\n```', copied);
+    const controller = view.copyButtonController;
+    view.onHoverBlock({ target: dom.childNodes[0].firstChild, clientY: 10 });
+    assert.equal(controller.button.disabled, false);
+    view.onCompositionStart();
+    assert.equal(controller.button.disabled, true);
+    assert.equal(await controller.onClick({ preventDefault() {} }), false);
+    assert.deepEqual(copied, []);
+    view.onCompositionEnd();
+    assert.equal(controller.button.disabled, false);
+});
+
+test('Copy as Markdown output pastes back through its clipboard type, not text guessing', () => {
+    const source = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [
+            schema.text('    - first'),
+            schema.nodes.hard_break.create(),
+            schema.text('    - second'),
+        ]),
+    ]);
+    const markdown = serializeClipboardSelection(source, 0, source.content.size).markdown;
+    let state = EditorState.create({ doc: parseMarkdown('') });
+    makePasteHandler()(markdown, state, (tr) => { state = state.apply(tr); }, true, markdown);
+    assert.equal(serializeMarkdown(state.doc), markdown);
+});
+
+test('ordinary text with line-ending backslashes pastes literally', () => {
+    const textsOf = (doc) => {
+        const texts = [];
+        doc.descendants((node) => { if (node.isText) texts.push(node.text); });
+        return texts;
+    };
+    for (const [literal, texts] of [
+        ['docker run \\\n  nginx', ['docker run \\', '  nginx']],
+        ['literal &#32; and C:\\path\\', ['literal &#32; and C:\\path\\']],
+        ['    - first\\\n    - second', ['    - first\\', '    - second']],
+    ]) {
+        let pasted = EditorState.create({ doc: parseMarkdown('') });
+        makePasteHandler()(literal, pasted, (tr) => { pasted = pasted.apply(tr); });
+        assert.deepEqual(textsOf(pasted.doc), texts, literal);
+    }
 });
 
 test('an html write failure does not block cut', () => {

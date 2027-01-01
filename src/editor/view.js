@@ -28,13 +28,12 @@ import { deleteToLineStart, insertTextIn } from "./commands.js";
 import { inlineSlice } from "./transform.js";
 import { caretScrollDelta } from "./scroll.js";
 import { tokenize } from "./highlight.js";
-import { serializeClipboardSelection, serializeHtmlSelection } from "./clipboard-selection.js";
+import { MARKDOWN_CLIPBOARD_TYPE, serializeClipboardSelection, serializeHtmlSelection } from "./clipboard-selection.js";
 import { completeMarkdownLink, isMacLineDelete } from "./rules.js";
 import { classifyHref } from "../lib/entry-target.js";
 import { copyText } from "../lib/clipboard.js";
 import { CopyButtonController } from "./copy-button.js";
 
-const MARKDOWN_CLIPBOARD_TYPE = "text/x-soirvu-markdown";
 const TEXT_WRAPPER_TAGS = new Set(["SPAN", "CODE", "EM", "STRONG", "DEL", "A"]);
 
 // ---------------------------------------------------------------------------
@@ -105,6 +104,7 @@ export class EditorView {
         this.onTaskToggle = options.onTaskToggle || null;
         this.onPasteText = options.onPasteText || null;
         this.onAttachFile = options.onAttachFile || null;
+        this.onClipboardFailure = options.onClipboardFailure || null;
         this.copyButtonController = new CopyButtonController({
             root: el,
             copyText: options.copyText || copyText,
@@ -927,6 +927,11 @@ export class EditorView {
             e.clipboardData.setData("text/plain", clipboard.plainText);
             e.clipboardData.setData(MARKDOWN_CLIPBOARD_TYPE, clipboard.markdown);
         } catch {
+            // The event stays claimed (no DOM export fallback, and
+            // Cut deletes nothing), so the failure must reach the
+            // user as a notice instead of silent stale clipboard
+            // content. Clipboard text is never logged.
+            this.onClipboardFailure?.();
             return;
         }
         try {
@@ -996,6 +1001,7 @@ export class EditorView {
     onCompositionStart() {
         this.compositionBlock = this.selectionTextBlock();
         this.composing = true;
+        this.copyButtonController?.onCompositionChange();
     }
 
     onCompositionEnd() {
@@ -1004,6 +1010,7 @@ export class EditorView {
         this.compositionBlock = null;
         this.composing = false;
         this.recoverNativeText(block ?? this.selectionTextBlock());
+        this.copyButtonController?.onCompositionChange();
     }
 
     topBlockOf(domNode) {

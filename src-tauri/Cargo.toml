@@ -1,6 +1,6 @@
 [package]
 name = "SoirVu"
-version = "1.2.0"
+version = "1.2.2"
 publish = false
 description = "SoirVu - an encrypted personal diary"
 authors = ["Olha Stefanishyna"]

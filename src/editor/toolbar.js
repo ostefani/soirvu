@@ -37,7 +37,7 @@ export function selectionInfo(state) {
     const sel = state.selection;
     const info = {
         from: sel.from ?? 0,
-        to: sel.to ?? 0,
+        to: sel.type === "node" ? sel.to(state.doc) : (sel.to ?? 0),
         empty: sel.type !== "text" || sel.empty,
         strong: false,
         em: false,

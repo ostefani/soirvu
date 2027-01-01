@@ -20,9 +20,18 @@ import { locateLink, selectionInfo, toolbarCommands, toggleTaskAt } from "./tool
 import { schema } from "./schema.js";
 import { isEntryHref } from "../lib/entry-target.js";
 import { parseMarkdown, serializeMarkdown } from "./markdown.js";
-import { copyText as defaultCopyText } from "../lib/clipboard.js";
+import { MARKDOWN_CLIPBOARD_TYPE, selectionMarkdown } from "./clipboard-selection.js";
+import { copyText as defaultCopyText, copyFlavors as defaultCopyFlavors } from "../lib/clipboard.js";
 
 export { schema, parseMarkdown, serializeMarkdown };
+
+/** [from, to] for either selection kind: a node selection's end
+ *  comes from the document, a text selection carries its own. */
+export function selectionRange(selection, doc) {
+    return selection.type === "node"
+        ? [selection.from, selection.to(doc)]
+        : [selection.from, selection.to];
+}
 
 function looksLikeMarkdown(text) {
     if (/<(?:https?:\/\/|mailto:)[^<>\s]+>/i.test(text)) return true;
@@ -178,12 +187,18 @@ export function makePasteHandler() {
  *   every transaction, doc or selection, so floating UI (the
  *   selection toolbar) can re-render from query().
  * @param {(text: string) => Promise<void>} [options.copyText]
- *   Single-string clipboard writer for programmatic copies
- *   (code-block button, Copy as Markdown). Defaults to
- *   lib/clipboard.js.
+ *   Single-string clipboard writer for the code-block button.
+ *   Defaults to lib/clipboard.js.
+ * @param {(flavors: Record<string, string>) => void} [options.copyFlavors]
+ *   Synchronous multi-flavor clipboard writer for Copy as
+ *   Markdown (plain text plus the Markdown clipboard type).
+ *   Defaults to lib/clipboard.js.
+ * @param {() => void} [options.onClipboardFailure] Called when a
+ *   synchronous Copy/Cut clipboard write fails, so the app can
+ *   show a notice (the event is claimed either way).
  */
 export function createEditor(el, options = {}) {
-    const { markdown = "", onChange = () => {}, onOpenLink = null, onRequestLinkPicker = null, onSelectionChange = null, onAttach = null, onAttachmentView = null, copyText = defaultCopyText } = options;
+    const { markdown = "", onChange = () => {}, onOpenLink = null, onRequestLinkPicker = null, onSelectionChange = null, onAttach = null, onAttachmentView = null, copyText = defaultCopyText, copyFlavors = defaultCopyFlavors, onClipboardFailure = null } = options;
     let readonly = false;
 
     const plugins = [inputRulesPlugin(onRequestLinkPicker), keymapPlugin(schema), historyPlugin()];
@@ -207,6 +222,7 @@ export function createEditor(el, options = {}) {
         },
         onPasteText: makePasteHandler(),
         copyText,
+        onClipboardFailure,
         onAttachFile: (file) => {
             if (onAttach) onAttach(file);
         },
@@ -233,17 +249,27 @@ export function createEditor(el, options = {}) {
         view.onCompositionEnd();
     }
 
-    async function copySelectionAsMarkdown() {
-        const { doc, selection } = view.state;
-        if (selection.empty) return false;
-        const to = selection.type === "node" ? selection.to(doc) : selection.to;
-        const markdown = serializeMarkdown(doc.cut(selection.from, to));
+    async function copyAsMarkdown() {
         try {
-            await copyText(markdown);
+            const { doc, selection } = view.state;
+            const wholeDocument = selection.empty;
+            const markdown = wholeDocument
+                ? serializeMarkdown(doc)
+                : selectionMarkdown(doc, ...selectionRange(selection, doc));
+            if (!markdown) return "empty";
+            // No await before this call: copyFlavors drives a
+            // synchronous copy event and must run inside the
+            // click's user activation. Writing the Markdown
+            // type explicitly is what lets paste-back recognize
+            // the copy without guessing from the text.
+            copyFlavors({
+                "text/plain": markdown,
+                [MARKDOWN_CLIPBOARD_TYPE]: markdown,
+            });
+            return wholeDocument ? "document" : "selection";
         } catch {
             return false;
         }
-        return true;
     }
 
     return {
@@ -300,14 +326,17 @@ export function createEditor(el, options = {}) {
             return serializeMarkdown(view.state.doc);
         },
         /**
-         * Copies only the selected range as Markdown (the explicit
-         * counterpart to ordinary Copy, which yields plain text).
-         * Preserves the selection; dispatches no transaction.
-         * @returns {Promise<boolean>} False for an empty selection
-         *   or a refused clipboard write.
+         * Copies the selected range as Markdown — or the whole
+         * document when nothing is selected (the explicit
+         * counterpart to ordinary Copy, which yields plain text
+         * for the selection only). Preserves the selection;
+         * dispatches no transaction.
+         * @returns {Promise<"document" | "selection" | "empty" | false>}
+         *   What was copied, "empty" when there is nothing to
+         *   copy, or false for a refused clipboard write.
          */
-        copySelectionAsMarkdown() {
-            return copySelectionAsMarkdown();
+        copyAsMarkdown() {
+            return copyAsMarkdown();
         },
         /**
          * Reads plain text for link labels and previews.

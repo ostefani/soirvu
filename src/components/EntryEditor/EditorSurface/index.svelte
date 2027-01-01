@@ -15,6 +15,7 @@
         onAttachFile,
         onOpenLink,
         onRequestLinkPicker,
+        onClipboardFailure = null,
     } = $props();
 
     let editor = $state.raw(null);
@@ -34,6 +35,7 @@
                 onAttachmentView: (el, id) => renderAttachment(el, id, attachments),
                 onOpenLink: (href, modified) => onOpenLink?.(href, modified),
                 onRequestLinkPicker: ({ bracketPos }) => onRequestLinkPicker?.(bracketPos),
+                onClipboardFailure: () => onClipboardFailure?.(),
             });
             editor = instance;
             restoreSelection(instance, restore);

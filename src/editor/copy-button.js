@@ -94,6 +94,10 @@ export class CopyButtonController {
         this.hide();
     }
 
+    onCompositionChange() {
+        this.render();
+    }
+
     onSelectionChange() {
         const state = this.getState();
         if (!this.root?.childNodes || !state?.selection) return;
@@ -268,6 +272,11 @@ export class CopyButtonController {
         if (button.getAttribute("aria-label") !== ariaLabel) {
             button.setAttribute("aria-label", ariaLabel);
         }
+        // Copying stays available in a read-only entry by design;
+        // IME composition is the one inert state (onClick guards
+        // it too, but a disabled button must not look clickable).
+        const composing = typeof this.isComposing === "function" ? this.isComposing() : false;
+        if (button.disabled !== composing) button.disabled = composing;
         if (this.liveRegion) {
             const live = this.feedback === "idle" ? "" : label;
             if (this.liveRegion.textContent !== live) this.liveRegion.textContent = live;
