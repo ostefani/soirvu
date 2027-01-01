@@ -37,6 +37,7 @@
         deleteEntry,
         focusMode,
         onToggleFocus,
+        onClipboardFailure = null,
     } = $props();
 
     const pickerOpen = $derived(links.linkPicker !== null);
@@ -251,7 +252,7 @@
                 disabled={frozen || pickerOpen}
                 onCommand={(name, arg) => editor?.exec(name, arg)}
                 onAttach={() => fileInput?.click()}
-                onCopyAsMarkdown={() => editor?.copySelectionAsMarkdown()}
+                onCopyAsMarkdown={() => editor?.copyAsMarkdown()}
                 onLinkEntry={links.openLinkPicker} />
         </div>
         <input type="file" multiple hidden bind:this={fileInput} onchange={onFilesPicked} />
@@ -266,7 +267,8 @@
             onSelectionChange={(selection) => (info = selection)}
             onAttachFile={(file) => attachFiles([file])}
             onOpenLink={links.openHref}
-            onRequestLinkPicker={links.requestBracketPicker} />
+            onRequestLinkPicker={links.requestBracketPicker}
+            {onClipboardFailure} />
         {#if showPopover}
             <div
                 class="link-popover"

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT
      Copyright (c) 2026 Olha Stefanishyna -->
 <script>
+    import { onDestroy } from 'svelte';
     import {
         TOOLBAR_CODE_BLOCK,
         TOOLBAR_COPY_MARKDOWN,
@@ -21,6 +22,25 @@
     function keepFocus(event) {
         event.preventDefault();
     }
+
+    let copyFeedback = $state(null);
+    let copyTimer = null;
+
+    async function copyAsMarkdown() {
+        const result = await onCopyAsMarkdown?.();
+        copyFeedback = { document: 'entry', selection: 'copied', empty: 'nothing' }[result] ?? 'failed';
+        clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => {
+            copyFeedback = null;
+        }, 1600);
+    }
+
+    onDestroy(() => clearTimeout(copyTimer));
+
+    const copyLabel = $derived(
+        { entry: 'Copied entry', copied: 'Copied', nothing: 'Nothing to copy', failed: 'Copy failed' }[copyFeedback]
+            ?? TOOLBAR_COPY_MARKDOWN.text,
+    );
 
     const visibleTableCommands = $derived(
         TOOLBAR_TABLE_COMMANDS.filter((command) => !command.inTableOnly || selection?.inTable),
@@ -86,9 +106,11 @@
         title={TOOLBAR_CODE_BLOCK.title}>{TOOLBAR_CODE_BLOCK.text}</button>
     <button
         type="button"
+        disabled={disabled}
         onmousedown={keepFocus}
-        onclick={() => onCopyAsMarkdown?.()}
-        title={TOOLBAR_COPY_MARKDOWN.title}>{TOOLBAR_COPY_MARKDOWN.text}</button>
+        onclick={() => copyAsMarkdown()}
+        title={TOOLBAR_COPY_MARKDOWN.title}>{copyLabel}</button>
+    <span class="tb-live" aria-live="polite">{copyFeedback ? copyLabel : ''}</span>
     {#if onAttach}
         <span class="tb-sep"></span>
         <button type="button" onmousedown={keepFocus} onclick={() => onAttach()}

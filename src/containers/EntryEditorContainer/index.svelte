@@ -8,6 +8,7 @@
     import LinkPanelsContainer from '@/containers/LinkPanelsContainer/index.svelte';
     import LinkPickerContainer from '@/containers/LinkPickerContainer/index.svelte';
     import { createEntrySession } from './session.svelte.js';
+    import { SESSION_TEXT } from './data.js';
 
     let {
         entryId,
@@ -122,6 +123,7 @@
     frozen={session.frozen}
     focusMode={focusMode}
     onToggleFocus={onToggleFocus}
+    onClipboardFailure={() => notify(EVENT_TYPE.ERROR, SESSION_TEXT.clipboardFailed)}
     status={session.status}
     deleteError={session.deleteError}
     {draft}

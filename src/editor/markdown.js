@@ -392,6 +392,18 @@ function renderInline(state, node, fromBlockStart) {
 const serializer = new MarkdownSerializer(
     {
         ...commonNodes,
+        ordered_list(state, node) {
+            // An ordered list starting above 1 cannot interrupt a
+            // paragraph (CommonMark), so a list right after one —
+            // a nested list cutting into an item is the usual
+            // case — needs a blank line before it or it reparses
+            // as paragraph text.
+            if ((node.attrs.order ?? 1) !== 1
+                && state.closed?.type === schema.nodes.paragraph) {
+                state.flushClose(2);
+            }
+            commonNodes.ordered_list(state, node);
+        },
         paragraph(state, node) {
             if (node.childCount === 0) state.write(EMPTY_PARAGRAPH);
             else renderInline(state, node);
